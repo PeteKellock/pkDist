@@ -4,7 +4,7 @@
 
 Develop pkDist, a high-quality audio distortion plugin for personal, non-commercial use. The project is also intended to teach the user agentic coding, Git, GitHub, VS Code, CMake, and audio-plugin development.
 
-The initial aim is to build a simple, working replacement for the basic soft-clipping functionality of iZotope Trash 2, then extend it incrementally.
+The initial aim is to build a simple, working distortion plugin, then extend it incrementally.
 
 ## Technology
 
