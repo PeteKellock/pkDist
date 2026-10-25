@@ -1,1 +1,5 @@
 .DS_Store
+/build/
+*.vst3
+/zz_Codex Session logs/
+/zz_Plugin versions/
