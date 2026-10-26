@@ -7,6 +7,8 @@ class PkDistAudioProcessor final : public juce::AudioProcessor
 public:
     PkDistAudioProcessor();
 
+    juce::AudioProcessorValueTreeState parameters;
+
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
@@ -32,5 +34,7 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
 private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PkDistAudioProcessor)
 };

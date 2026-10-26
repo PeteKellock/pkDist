@@ -4,8 +4,18 @@
 PkDistAudioProcessor::PkDistAudioProcessor()
     : AudioProcessor (BusesProperties()
                         .withInput  ("Input", juce::AudioChannelSet::stereo(), true)
-                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      parameters (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::createParameterLayout()
+{
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "amount", 1 }, "Amount",
+        juce::NormalisableRange<float> { 0.0f, 1.0f }, 0.0f));
+    return layout;
 }
 
 void PkDistAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -100,12 +110,16 @@ void PkDistAudioProcessor::changeProgramName (int index, const juce::String& new
 
 void PkDistAudioProcessor::getStateInformation (juce::MemoryBlock& destination)
 {
-    destination.reset();
+    const auto state = parameters.copyState();
+    std::unique_ptr<juce::XmlElement> xml (state.createXml());
+    copyXmlToBinary (*xml, destination);
 }
 
 void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    juce::ignoreUnused (data, sizeInBytes);
+    std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
+    if (xml != nullptr && xml->hasTagName (parameters.state.getType()))
+        parameters.replaceState (juce::ValueTree::fromXml (*xml));
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
