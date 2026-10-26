@@ -21,6 +21,20 @@ juce_add_plugin(pkDist
 
 target_compile_features(pkDist PRIVATE cxx_std_17)
 
+set(PKDIST_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(PKDIST_BUILD_TIMESTAMP_HEADER "${PKDIST_GENERATED_DIR}/BuildTimestamp.h")
+
+add_custom_target(pkDist_build_timestamp
+    COMMAND ${CMAKE_COMMAND}
+            "-DOUTPUT_FILE=${PKDIST_BUILD_TIMESTAMP_HEADER}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateBuildTimestamp.cmake"
+    BYPRODUCTS "${PKDIST_BUILD_TIMESTAMP_HEADER}"
+    VERBATIM
+)
+
+add_dependencies(pkDist pkDist_build_timestamp)
+target_include_directories(pkDist PRIVATE "${PKDIST_GENERATED_DIR}")
+
 target_sources(pkDist
     PRIVATE
         PluginEditor.cpp

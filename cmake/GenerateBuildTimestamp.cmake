@@ -1,0 +1,6 @@
+string(TIMESTAMP PKDIST_BUILD_TIMESTAMP "%Y-%m-%d %H:%M:%S")
+
+get_filename_component (OUTPUT_DIRECTORY "${OUTPUT_FILE}" DIRECTORY)
+file (MAKE_DIRECTORY "${OUTPUT_DIRECTORY}")
+file (WRITE "${OUTPUT_FILE}"
+    "#pragma once\n#define PKDIST_BUILD_TIMESTAMP \"${PKDIST_BUILD_TIMESTAMP}\"\n")

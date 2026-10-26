@@ -5,7 +5,9 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     : AudioProcessor (BusesProperties()
                         .withInput  ("Input", juce::AudioChannelSet::stereo(), true)
                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      parameters (*this, nullptr, "PARAMETERS", createParameterLayout())
+      parameters (*this, nullptr, "PARAMETERS", createParameterLayout()),
+      amountParameter (parameters.getRawParameterValue ("amount")),
+      modeParameter (parameters.getRawParameterValue ("mode"))
 {
 }
 
@@ -15,6 +17,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "amount", 1 }, "Amount",
         juce::NormalisableRange<float> { 0.0f, 1.0f }, 0.0f));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { "mode", 1 }, "Mode",
+        juce::StringArray { "Soft Clipping", "Hard Clipping" }, 0));
     return layout;
 }
 
@@ -40,6 +45,47 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 {
     juce::ignoreUnused (midiMessages);
     juce::ScopedNoDenormals noDenormals;
+
+    const auto amount = amountParameter->load (std::memory_order_relaxed);
+    const auto mode = static_cast<int> (modeParameter->load (std::memory_order_relaxed));
+
+    if (amount > 0.0f)
+    {
+        const auto numSamples = buffer.getNumSamples();
+
+        if (mode == 1)
+        {
+            const auto drive = std::pow (64.0f, amount);
+
+            for (auto channel = 0; channel < getTotalNumInputChannels(); ++channel)
+            {
+                auto* samples = buffer.getWritePointer (channel);
+
+                for (auto sample = 0; sample < numSamples; ++sample)
+                {
+                    const auto dry = samples[sample];
+                    const auto wet = 0.35f * juce::jlimit (-1.0f, 1.0f, drive * dry);
+                    samples[sample] = dry + amount * (wet - dry);
+                }
+            }
+        }
+        else
+        {
+            const auto drive = 1.0f + 9.0f * amount;
+
+            for (auto channel = 0; channel < getTotalNumInputChannels(); ++channel)
+            {
+                auto* samples = buffer.getWritePointer (channel);
+
+                for (auto sample = 0; sample < numSamples; ++sample)
+                {
+                    const auto dry = samples[sample];
+                    const auto wet = std::tanh (drive * dry) / drive;
+                    samples[sample] = dry + amount * (wet - dry);
+                }
+            }
+        }
+    }
 
     for (auto channel = getTotalNumInputChannels();
          channel < getTotalNumOutputChannels();
