@@ -3,6 +3,8 @@ cmake_minimum_required(VERSION 3.22)
 
 project(pkDist VERSION 0.1.0)
 
+enable_testing()
+
 add_subdirectory(../JUCE JUCE)
 
 juce_add_plugin(pkDist
@@ -40,6 +42,10 @@ target_sources(pkDist
         PluginEditor.cpp
         PluginProcessor.cpp
 )
+
+add_executable(pkDist_transfer_curve_tests tests/TransferCurveTests.cpp)
+target_compile_features(pkDist_transfer_curve_tests PRIVATE cxx_std_17)
+add_test(NAME pkDist_transfer_curve_tests COMMAND pkDist_transfer_curve_tests)
 
 target_compile_definitions(pkDist
     PUBLIC

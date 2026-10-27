@@ -1,14 +1,60 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <cmath>
+#include <cstring>
+
+namespace
+{
+constexpr std::array<const char*, 9> curveParameterIDs
+    { "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount", "threshold" };
+
+bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
+{
+    const auto sameFloat = [] (double left, double right)
+    {
+        return std::memcmp (&left, &right, sizeof (double)) == 0;
+    };
+
+    return sameFloat (a.a2, b.a2) && sameFloat (a.a3, b.a3)
+        && sameFloat (a.a4, b.a4) && sameFloat (a.a5, b.a5)
+        && sameFloat (a.depth, b.depth) && sameFloat (a.frequency, b.frequency)
+        && sameFloat (a.phaseDegrees, b.phaseDegrees)
+        && sameFloat (a.clippingAmount, b.clippingAmount)
+        && sameFloat (a.threshold, b.threshold)
+        && a.normalize == b.normalize;
+}
+
+std::array<float, 9> getCurveValues (const TransferCurveParameters& p)
+{
+    return { static_cast<float> (p.a2), static_cast<float> (p.a3),
+             static_cast<float> (p.a4), static_cast<float> (p.a5),
+             static_cast<float> (p.depth), static_cast<float> (p.frequency),
+             static_cast<float> (p.phaseDegrees), static_cast<float> (p.clippingAmount),
+             static_cast<float> (p.threshold) };
+}
+}
+
 PkDistAudioProcessor::PkDistAudioProcessor()
     : AudioProcessor (BusesProperties()
                         .withInput  ("Input", juce::AudioChannelSet::stereo(), true)
                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      parameters (*this, nullptr, "PARAMETERS", createParameterLayout()),
-      amountParameter (parameters.getRawParameterValue ("amount")),
-      modeParameter (parameters.getRawParameterValue ("mode"))
+      juce::Thread ("pkDist normalization peak search"),
+      parameters (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
+    amountParameter = parameters.getRawParameterValue ("amount");
+    normalizeParameter = parameters.getRawParameterValue ("normalize");
+    removeDcParameter = parameters.getRawParameterValue ("removeDc");
+
+    for (size_t i = 0; i < curveParameterIDs.size(); ++i)
+        curveParameters[i] = parameters.getRawParameterValue (curveParameterIDs[i]);
+
+    startThread();
+}
+
+PkDistAudioProcessor::~PkDistAudioProcessor()
+{
+    stopThread (-1);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::createParameterLayout()
@@ -17,15 +63,53 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "amount", 1 }, "Amount",
         juce::NormalisableRange<float> { 0.0f, 1.0f }, 0.0f));
-    layout.add (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "mode", 1 }, "Mode",
-        juce::StringArray { "Soft Clipping", "Hard Clipping" }, 0));
+
+    const auto addFloat = [&layout] (const char* id, const char* name, float minimum,
+                                     float maximum, float step, float initial)
+    {
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { id, 1 }, name,
+            juce::NormalisableRange<float> { minimum, maximum, step }, initial));
+    };
+
+    addFloat ("a2", "a2", -2.0f, 2.0f, 0.01f, 0.0f);
+    addFloat ("a3", "a3", -2.0f, 2.0f, 0.01f, 0.0f);
+    addFloat ("a4", "a4", -2.0f, 2.0f, 0.01f, 0.0f);
+    addFloat ("a5", "a5", -2.0f, 2.0f, 0.01f, 0.0f);
+    addFloat ("depth", "Depth D", 0.0f, 1.0f, 0.01f, 0.0f);
+    addFloat ("frequency", "Frequency F", 0.0f, 10.0f, 0.05f, 0.0f);
+    addFloat ("phase", "Phase (degrees)", 0.0f, 180.0f, 1.0f, 0.0f);
+    addFloat ("clipAmount", "Clipping amount C", 0.0f, 1.0f, 0.01f, 0.0f);
+    addFloat ("threshold", "Clip threshold R", 0.0f, 1.0f, 0.01f, 0.0f);
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "normalize", 1 }, "Normalize", false));
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "removeDc", 1 }, "Remove DC Offset", false));
     return layout;
 }
 
 void PkDistAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    juce::ignoreUnused (sampleRate, samplesPerBlock);
+    juce::ignoreUnused (samplesPerBlock);
+    const auto smoothingSeconds = 0.02;
+
+    for (size_t i = 0; i < smoothedCurveParameters.size(); ++i)
+    {
+        smoothedCurveParameters[i].reset (sampleRate, smoothingSeconds);
+        smoothedCurveParameters[i].setCurrentAndTargetValue (curveParameters[i]->load());
+    }
+
+    smoothedAmount.reset (sampleRate, smoothingSeconds);
+    smoothedAmount.setCurrentAndTargetValue (amountParameter->load());
+    smoothedNormalizationGain.reset (sampleRate, smoothingSeconds);
+    smoothedNormalizationGain.setCurrentAndTargetValue (1.0f);
+    smoothedDcMix.reset (sampleRate, smoothingSeconds);
+    smoothedDcMix.setCurrentAndTargetValue (removeDcParameter->load());
+
+    previousDcInput.fill (0.0f);
+    previousDcOutput.fill (0.0f);
+    const auto safeSampleRate = juce::jmax (1.0, sampleRate);
+    dcFilterCoefficient = static_cast<float> (std::exp (-2.0 * std::acos (-1.0) * 5.0 / safeSampleRate));
 }
 
 void PkDistAudioProcessor::releaseResources()
@@ -46,44 +130,67 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     juce::ignoreUnused (midiMessages);
     juce::ScopedNoDenormals noDenormals;
 
-    const auto amount = amountParameter->load (std::memory_order_relaxed);
-    const auto mode = static_cast<int> (modeParameter->load (std::memory_order_relaxed));
-
-    if (amount > 0.0f)
+    const auto snapshot = getTransferCurveParameters();
+    if (! hasSubmittedSnapshot || ! sameCurveParameters (snapshot, lastSubmittedSnapshot))
     {
-        const auto numSamples = buffer.getNumSamples();
+        publishNormalizationSnapshot (snapshot);
+        lastSubmittedSnapshot = snapshot;
+        hasSubmittedSnapshot = true;
+    }
 
-        if (mode == 1)
-        {
-            const auto drive = std::pow (64.0f, amount);
+    const auto curveTargets = getCurveValues (snapshot);
+    for (size_t i = 0; i < smoothedCurveParameters.size(); ++i)
+        smoothedCurveParameters[i].setTargetValue (curveTargets[i]);
 
-            for (auto channel = 0; channel < getTotalNumInputChannels(); ++channel)
-            {
-                auto* samples = buffer.getWritePointer (channel);
+    smoothedAmount.setTargetValue (amountParameter->load (std::memory_order_relaxed));
+    smoothedDcMix.setTargetValue (removeDcParameter->load (std::memory_order_relaxed));
 
-                for (auto sample = 0; sample < numSamples; ++sample)
-                {
-                    const auto dry = samples[sample];
-                    const auto wet = 0.35f * juce::jlimit (-1.0f, 1.0f, drive * dry);
-                    samples[sample] = dry + amount * (wet - dry);
-                }
-            }
-        }
+    auto normalizationTarget = 1.0f;
+    if (snapshot.normalize)
+    {
+        const auto resultSequence = computedNormalizationSequence.load (std::memory_order_acquire);
+        if (resultSequence != 0 && resultSequence == lastSubmittedSequence)
+            normalizationTarget = computedNormalizationGain.load (std::memory_order_relaxed);
         else
+            normalizationTarget = smoothedNormalizationGain.getTargetValue();
+    }
+    smoothedNormalizationGain.setTargetValue (normalizationTarget);
+
+    const auto numSamples = buffer.getNumSamples();
+    const auto inputChannels = getTotalNumInputChannels();
+    std::array<float*, 2> channelData {};
+    for (auto channel = 0; channel < inputChannels; ++channel)
+        channelData[static_cast<size_t> (channel)] = buffer.getWritePointer (channel);
+
+    for (auto sample = 0; sample < numSamples; ++sample)
+    {
+        TransferCurveParameters current;
+        current.a2 = smoothedCurveParameters[0].getNextValue();
+        current.a3 = smoothedCurveParameters[1].getNextValue();
+        current.a4 = smoothedCurveParameters[2].getNextValue();
+        current.a5 = smoothedCurveParameters[3].getNextValue();
+        current.depth = smoothedCurveParameters[4].getNextValue();
+        current.frequency = smoothedCurveParameters[5].getNextValue();
+        current.phaseDegrees = smoothedCurveParameters[6].getNextValue();
+        current.clippingAmount = smoothedCurveParameters[7].getNextValue();
+        current.threshold = smoothedCurveParameters[8].getNextValue();
+        const auto amount = smoothedAmount.getNextValue();
+        const auto normalizationGain = smoothedNormalizationGain.getNextValue();
+        const auto dcMix = smoothedDcMix.getNextValue();
+
+        for (auto channel = 0; channel < inputChannels; ++channel)
         {
-            const auto drive = 1.0f + 9.0f * amount;
-
-            for (auto channel = 0; channel < getTotalNumInputChannels(); ++channel)
-            {
-                auto* samples = buffer.getWritePointer (channel);
-
-                for (auto sample = 0; sample < numSamples; ++sample)
-                {
-                    const auto dry = samples[sample];
-                    const auto wet = std::tanh (drive * dry) / drive;
-                    samples[sample] = dry + amount * (wet - dry);
-                }
-            }
+            const auto channelIndex = static_cast<size_t> (channel);
+            auto& input = channelData[channelIndex][sample];
+            const auto dry = input;
+            const auto normalized = static_cast<float> (evaluateTransferCurve (dry, current))
+                                  * normalizationGain;
+            const auto blocked = normalized - previousDcInput[channelIndex]
+                               + dcFilterCoefficient * previousDcOutput[channelIndex];
+            previousDcInput[channelIndex] = normalized;
+            previousDcOutput[channelIndex] = blocked;
+            const auto processed = normalized + dcMix * (blocked - normalized);
+            input = dry + amount * (processed - dry);
         }
     }
 
@@ -91,6 +198,92 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
          channel < getTotalNumOutputChannels();
          ++channel)
         buffer.clear (channel, 0, buffer.getNumSamples());
+}
+
+TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
+{
+    TransferCurveParameters p;
+    p.a2 = curveParameters[0]->load (std::memory_order_relaxed);
+    p.a3 = curveParameters[1]->load (std::memory_order_relaxed);
+    p.a4 = curveParameters[2]->load (std::memory_order_relaxed);
+    p.a5 = curveParameters[3]->load (std::memory_order_relaxed);
+    p.depth = curveParameters[4]->load (std::memory_order_relaxed);
+    p.frequency = curveParameters[5]->load (std::memory_order_relaxed);
+    p.phaseDegrees = curveParameters[6]->load (std::memory_order_relaxed);
+    p.clippingAmount = curveParameters[7]->load (std::memory_order_relaxed);
+    p.threshold = curveParameters[8]->load (std::memory_order_relaxed);
+    p.normalize = normalizeParameter->load (std::memory_order_relaxed) >= 0.5f;
+    return p;
+}
+
+float PkDistAudioProcessor::getNormalizationGain() const noexcept
+{
+    return computedNormalizationGain.load (std::memory_order_acquire);
+}
+
+void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurveParameters& p)
+{
+    const auto oddSequence = mailboxSequence.load (std::memory_order_seq_cst) + 1;
+    mailboxSequence.store (oddSequence, std::memory_order_seq_cst);
+
+    const auto values = getCurveValues (p);
+    for (size_t i = 0; i < values.size(); ++i)
+        normalizationMailbox[i].store (values[i], std::memory_order_seq_cst);
+    normalizationMailboxEnabled.store (p.normalize, std::memory_order_seq_cst);
+    const auto evenSequence = oddSequence + 1;
+    lastSubmittedSequence = evenSequence;
+    mailboxSequence.store (evenSequence, std::memory_order_seq_cst);
+}
+
+bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p,
+                                                       uint64_t& sequence) const
+{
+    const auto before = mailboxSequence.load (std::memory_order_seq_cst);
+    if (before == 0 || (before & 1u) != 0)
+        return false;
+
+    std::array<float, 9> values {};
+    for (size_t i = 0; i < values.size(); ++i)
+        values[i] = normalizationMailbox[i].load (std::memory_order_seq_cst);
+    const auto enabled = normalizationMailboxEnabled.load (std::memory_order_seq_cst);
+    const auto after = mailboxSequence.load (std::memory_order_seq_cst);
+    if (before != after || (after & 1u) != 0)
+        return false;
+
+    p.a2 = values[0];
+    p.a3 = values[1];
+    p.a4 = values[2];
+    p.a5 = values[3];
+    p.depth = values[4];
+    p.frequency = values[5];
+    p.phaseDegrees = values[6];
+    p.clippingAmount = values[7];
+    p.threshold = values[8];
+    p.normalize = enabled;
+    sequence = after;
+    return true;
+}
+
+void PkDistAudioProcessor::run()
+{
+    auto lastCalculatedSequence = uint64_t { 0 };
+
+    while (! threadShouldExit())
+    {
+        wait (5);
+        TransferCurveParameters snapshot;
+        uint64_t sequence = 0;
+        if (! readNormalizationSnapshot (snapshot, sequence) || sequence == lastCalculatedSequence)
+            continue;
+
+        const auto gain = calculateTransferCurveGain (snapshot);
+        if (mailboxSequence.load (std::memory_order_seq_cst) == sequence)
+        {
+            computedNormalizationGain.store (static_cast<float> (gain), std::memory_order_relaxed);
+            computedNormalizationSequence.store (sequence, std::memory_order_release);
+            lastCalculatedSequence = sequence;
+        }
+    }
 }
 
 juce::AudioProcessorEditor* PkDistAudioProcessor::createEditor()
