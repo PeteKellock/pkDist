@@ -8,7 +8,7 @@ At the time these instructions were updated (2026-10-29):
 
 - The current branch is `main` at `1abb8d6` (`WIP: first transfer curve integration`).
 - The user reports that the Release ARM64 VST3 has been tested successfully in Ableton Live.
-- The six formerly tracked files under `TC Design/` are staged as renames into `_PK TC Design/`. The relocated directory also contains a local ZIP archive excluded by an unstaged `.gitignore` rule. Preserve this state unless the user explicitly asks to change it.
+- The six AA design files are tracked under `_Design_Specs/`. The local ZIP archive in `_Design_Specs/vAA/` is excluded by `.gitignore`; the vAB GUI mock-up is a local, untracked reference. Preserve these files unless the user explicitly asks to change them.
 
 These are a dated repository snapshot, not permanent requirements. Check Git before each task and preserve existing user changes.
 

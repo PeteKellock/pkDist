@@ -13,7 +13,7 @@
 `/Users/petekellock/_AgenticCoding/pkDist`
 
 **Transfer-curve reference directory:**
-`/Users/petekellock/_AgenticCoding/pkDist/_PK TC Design/`
+`/Users/petekellock/_AgenticCoding/pkDist/_Design_Specs/`
 
 The current AA package contains these five substantive reference files:
 

@@ -3,6 +3,23 @@
 #include "PluginProcessor.h"
 
 #include <array>
+#include <memory>
+
+class PkDistLookAndFeel final : public juce::LookAndFeel_V4
+{
+public:
+    PkDistLookAndFeel();
+
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&,
+                               bool shouldDrawButtonAsHighlighted,
+                               bool shouldDrawButtonAsDown) override;
+    void drawToggleButton (juce::Graphics&, juce::ToggleButton&,
+                           bool shouldDrawButtonAsHighlighted,
+                           bool shouldDrawButtonAsDown) override;
+    void drawLinearSlider (juce::Graphics&, int x, int y, int width, int height,
+                           float sliderPos, float minSliderPos, float maxSliderPos,
+                           juce::Slider::SliderStyle, juce::Slider&) override;
+};
 
 class TransferCurveDisplay final : public juce::Component,
                                    private juce::Timer
@@ -30,6 +47,7 @@ class PkDistAudioProcessorEditor final : public juce::AudioProcessorEditor
 {
 public:
     explicit PkDistAudioProcessorEditor (PkDistAudioProcessor& processor);
+    ~PkDistAudioProcessorEditor() override;
 
     void paint (juce::Graphics& graphics) override;
     void resized() override;
@@ -38,8 +56,11 @@ private:
     void updateAmountValue();
 
     PkDistAudioProcessor& pluginProcessor;
+    PkDistLookAndFeel lookAndFeel;
     TransferCurveDisplay graphDisplay;
     std::array<juce::GroupComponent, 3> groups;
+    juce::Rectangle<int> amountPanelBounds;
+    juce::Rectangle<int> optionsPanelBounds;
     juce::Slider amountSlider;
     juce::Label amountLabel;
     juce::Label amountValueLabel;
@@ -48,8 +69,8 @@ private:
     std::array<juce::Label, 9> valueLabels;
     juce::ToggleButton normalizeToggle;
     juce::ToggleButton dcToggle;
-    juce::TextButton resetButton { "Reset Sliders" };
-    juce::TextButton randomizeButton { "Randomize Sliders" };
+    juce::TextButton resetButton { "Reset" };
+    juce::TextButton randomizeButton { "Randomize" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 9> sliderAttachments;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> normalizeAttachment;
