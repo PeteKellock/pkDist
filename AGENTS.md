@@ -1,83 +1,109 @@
-# pkDist — Agent Instructions
+# pkDist — Project Instructions
 
-## Project goal
+## Project purpose and current status
 
-Develop pkDist, a high-quality audio distortion plugin for personal, non-commercial use. The project is also intended to teach the user agentic coding, Git, GitHub, VS Code, CMake, and audio-plugin development.
+pkDist is a personal, non-commercial JUCE audio distortion plug-in and a learning project for C++, Git, GitHub, VS Code, CMake, and audio plug-in development. The current implementation is a configurable transfer-curve effect; it is no longer the initial single-knob prototype.
 
-The initial aim is to build a simple, working distortion plugin, then extend it incrementally.
+At the time these instructions were updated (2026-10-29):
 
-## Technology
+- The current branch is `main` at `1abb8d6` (`WIP: first transfer curve integration`).
+- The user reports that the Release ARM64 VST3 has been tested successfully in Ableton Live.
+- The six formerly tracked files under `TC Design/` are staged as renames into `_PK TC Design/`. The relocated directory also contains a local ZIP archive excluded by an unstaged `.gitignore` rule. Preserve this state unless the user explicitly asks to change it.
 
-- Language: C++.
-- Framework: JUCE.
-- Build system: CMake.
-- Primary editor: VS Code.
-- Initial platform: macOS on Apple Silicon.
-- Initial plugin format: VST3.
-- Testing host: Max/MSP, using `vst~`.
-- Keep the project structure and build configuration suitable for adding Windows support later.
+These are a dated repository snapshot, not permanent requirements. Check Git before each task and preserve existing user changes.
 
-## Initial scope
+## Project layout and build
 
-The first working version should have:
+- C++17, JUCE, and CMake are used. `CMakeLists.txt` expects JUCE at `../JUCE` relative to the project root.
+- The JUCE shared-code target is `pkDist`; `pkDist_VST3` is the VST3 build target and the project currently builds the VST3 format only.
+- Keep the project structure and CMake configuration suitable for future Windows builds.
+- The established local build directory is `build/`, configured as Release for Apple Silicon with `CMAKE_OSX_ARCHITECTURES=arm64`.
+- Configure and build from the project root with:
 
-- A single audio-distortion algorithm: soft clipping.
-- One user-facing parameter, Amount, controlling the distortion.
-- A simple graphical interface with one Amount knob.
-- Correct handling of audio processing and parameter changes.
-- A working macOS VST3 build that can be tested in Max/MSP.
+  ```sh
+  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+  cmake --build build --config Release --target pkDist_VST3
+  ```
 
-Do not implement oversampling, additional distortion algorithms, complex modulation, presets, or elaborate interface features yet. These can be considered after the basic plugin works reliably.
+- The expected bundle is `build/pkDist_artefacts/Release/VST3/pkDist.vst3`; its executable is `Contents/MacOS/pkDist`. CMake runs ad-hoc code signing after the bundle is built.
+- Check the actual build output for compilation and linking; do not infer freshness from a successful exit code or a pre-existing bundle. Verify the executable path and architecture when requested (for example, with `file` and `lipo -archs`).
+- Keep build products in the ignored `build/` directory. Do not delete generated files or user data as housekeeping without authorization.
+- The CMake test executable and CTest test are both named `pkDist_transfer_curve_tests`. Do not call this target `pkDistTest` or rename it without being asked.
 
-## Coding approach
+## Current plug-in implementation
 
-- Prefer straightforward, readable code over clever abstractions.
-- Keep C++ complexity to a minimum where practical.
-- Avoid unnecessary classes, layers, dependencies, and design patterns.
-- Follow JUCE conventions where appropriate.
-- Make small, understandable changes rather than large rewrites.
-- Do not introduce features that have not been requested.
-- Preserve working functionality when modifying the project.
+### Audio path and transfer curve
 
-## User's working preferences
+The plug-in accepts matching mono or stereo input/output layouts. For each sample, it evaluates a memoryless transfer function, optionally applies normalization and DC removal, then blends the processed result with the dry input using Amount:
 
-- The user is an experienced coder, particularly in C, but is learning this C++ audio-plugin workflow and agentic coding.
-- Explain unfamiliar concepts and commands briefly and precisely.
-- When giving terminal instructions, provide exact commands and explain what they do.
-- Work incrementally: give the user a manageable next step, then wait for the result before proceeding.
-- Avoid unnecessary background explanations and excessive lists of alternatives.
-- Respect the user's existing coding style preferences when these are specified.
-- Do not assume that a command succeeded or a file was saved; verify important results.
+```text
+output = input + Amount * (processed - input)
+```
 
-## Build and testing
+The source defines the transfer curve as follows. `a2`–`a5` are polynomial coefficients; `D`, `F`, and phase define the sinusoidal term; `C` controls the clipping blend; and `R` controls the clipping threshold:
 
-- Use CMake as the project's build-system entry point.
-- Ensure the project can be built reproducibly.
-- Test each meaningful change where practical.
-- Report build errors accurately; do not claim a successful build without evidence.
-- Prioritise a working VST3 plugin over premature optimisation.
-- Keep audio processing safe for real-time use: avoid memory allocation, file I/O, blocking operations, and unnecessary locking in the audio-processing callback.
-- Add oversampling only as a later, deliberate improvement.
+```text
+polynomial = x + a2*x^2 + a3*x^3 + a4*x^4 + a5*x^5
+shaped = polynomial + D * sin(2*pi*F*x + phase)
+clipBlend = sqrt(clamp(C, 0, 1))
+clipThreshold = 1 - 0.95 * clamp(R, 0, 1)
+curve(x) = (1 - clipBlend)*shaped
+           + clipBlend*clamp(shaped, -clipThreshold, clipThreshold)
+```
 
-## Git workflow
+Phase is stored in degrees and converted to radians in the curve evaluation. The coefficient, depth, frequency, phase, clipping, and threshold mappings below are taken from the current APVTS parameter definitions; do not silently change these ranges or defaults.
 
-- Keep changes focused and understandable.
-- Use meaningful commit messages.
-- Do not discard user changes or perform destructive Git operations without explicit permission.
-- Explain before performing significant repository or build-configuration changes.
-- Do not push to GitHub unless the user has asked for it or explicitly approved that step.
+### Parameters
 
-## Working procedure
+All parameters are APVTS parameters, attached to the UI and available to the host. The nine curve values, Amount, normalization gain, and DC-removal mix use 20 ms linear smoothing; Normalize itself controls the normalization path. Current ranges, increments where explicitly defined, and defaults are:
 
-1. Inspect the existing project before making changes.
-2. Explain the proposed next step briefly.
-3. Make the smallest sensible change.
-4. Build or test where appropriate.
-5. Report what changed, what was tested, and any remaining problems.
-6. Wait for the user's input before moving to the next substantial stage.
+| Parameter | Range | Increment | Default |
+| --- | ---: | ---: | ---: |
+| Amount | 0–1 | No explicit interval | 0 |
+| a2, a3, a4, a5 | −2–2 each | 0.01 | 0 each |
+| Depth D | 0–1 | 0.01 | 0 |
+| Frequency F | 0–10 | 0.05 | 0 |
+| Phase | 0–180 degrees | 1 degree | 0 |
+| Clipping amount C | 0–1 | 0.01 | 0 |
+| Clip threshold R | 0–1 | 0.01 | 0 |
+| Normalize | Boolean | — | Off |
+| Remove DC Offset | Boolean | — | Off |
 
-## Important naming
+The APVTS state is serialized as XML for host state save/restore. The UI's Reset Sliders and Randomize Sliders buttons affect only the nine transfer-curve sliders; they do not change Amount or either toggle.
 
-- Plugin/project name: pkDist.
-- Test harness name: pkDistTest.
-- Do not use the name "Poik" for this project.
+### Normalization and DC removal
+
+- Normalize computes a gain from the peak absolute transfer-curve output over input `[-1, 1]`, then applies the reciprocal peak (or unity when the peak is zero). A worker thread performs the peak search using a mailbox snapshot; stale results are discarded. The audio callback uses a result only when its sequence matches the latest submitted snapshot.
+- The current peak search samples 32,768 intervals and refines detected sampled local maxima with 48 golden-section iterations. This describes the implementation; do not describe it as a formal proof of a global maximum.
+- Remove DC Offset crossfades to a first-order 5 Hz high-pass on the normalized processed signal before the Amount dry/processed blend. It has its own smoothed mix control.
+- Do not add oversampling, other distortion algorithms, psychoacoustic-similarity evaluation, or other deferred systems unless the user explicitly requests them.
+
+### User interface and graphs
+
+- The editor has an Amount horizontal slider and numeric value, nine labelled/value-displayed transfer-curve sliders arranged under Polynomial, Sinusoid, and Clipping groups, Normalize and Remove DC Offset toggles, Reset Sliders and Randomize Sliders buttons, and two graphs.
+- The transfer-curve graph samples the normalized static transfer curve from `x=-1` to `1`. The second graph shows the memoryless response to a two-cycle sine input. It does not include the Amount dry blend or DC blocking; its footer states that DC blocking is excluded.
+- The graph refreshes at 15 Hz when transfer-curve parameters change. Its vertical display range is fixed at −1.5 to 1.5.
+- The editor displays the generated build timestamp. This is informational and does not replace checking which executable was built.
+
+## Coding and collaboration preferences
+
+- Prefer straightforward, readable C++ and JUCE conventions. Make focused, incremental changes and avoid unnecessary abstractions, dependencies, or features.
+- Work in small steps. Explain the current step briefly, then wait for the user's result or approval before proceeding to the next substantial stage.
+- Keep the audio callback real-time safe: do not add file I/O, blocking work, dynamic allocation, or locks there. Expensive peak searches belong on the existing worker thread or another explicitly designed non-audio path.
+- Preserve existing behaviour unless the requested change requires otherwise. Do not change the distortion curve, parameter mappings, UI, or project identity as incidental cleanup.
+- When the user requests a plan-first approach, explain proposed source changes and wait for approval before editing. Otherwise, use judgment and proceed within the task's scope.
+- The user prefers CLI commands to be run through the VS Code integrated terminal and prefers exact commands with brief explanations when terminal instructions are needed.
+- The user is an experienced C programmer learning this C++/JUCE workflow. Explain unfamiliar concepts briefly, avoid excessive alternatives, and verify important results rather than assuming a command or save succeeded.
+- Do not commit or push unless explicitly asked. Never switch branches, reset, revert, discard user changes, or perform unrelated cleanup without explicit authorization.
+
+## Testing and reporting
+
+- Use CMake as the build-system entry point. When a build is requested, report configuration, target, actual compile/link evidence, and any errors accurately.
+- The current unit test target is `pkDist_transfer_curve_tests`; its CTest name is also `pkDist_transfer_curve_tests`. Run tests only when requested.
+- Do not claim a host test, build, or verification was performed unless it was actually performed in the current task. The user's Ableton Live test is user-reported.
+
+## Naming
+
+- Project and plug-in name: `pkDist`.
+- Current CMake test target: `pkDist_transfer_curve_tests`.
+- Do not use the name “Poik” for this project.
