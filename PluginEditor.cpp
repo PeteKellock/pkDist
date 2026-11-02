@@ -12,19 +12,25 @@ int ui (int value) { return juce::roundToInt (static_cast<float> (value) * uiSca
 float ui (float value) { return value * uiScale; }
 float uiFont (float value) { return std::max (8.0f, ui (value)); }
 
-constexpr std::array<const char*, 10> parameterIDs
-    { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount", "threshold" };
-constexpr std::array<const char*, 10> parameterNames
-    { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order", "Depth",
-      "Frequency", "Phase (deg)", "Clip Amount", "Clip Threshold" };
-constexpr std::array<float, 10> parameterMinimums
-    { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-constexpr std::array<float, 10> parameterMaximums
-    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 10.0f, 180.0f, 1.0f, 1.0f };
-constexpr std::array<float, 10> parameterSteps
-    { 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.05f, 1.0f, 0.01f, 0.01f };
-constexpr std::array<float, 10> parameterDefaults
-    { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+constexpr std::array<const char*, 13> parameterIDs
+    { "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "depth", "frequency", "phase",
+      "clipAmount", "threshold" };
+constexpr std::array<const char*, 13> parameterNames
+    { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order", "6th Order",
+      "7th Order", "8th Order", "Depth", "Frequency", "Phase (deg)", "Clip Amount",
+      "Clip Threshold" };
+constexpr std::array<float, 13> parameterMinimums
+    { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f,
+      0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+constexpr std::array<float, 13> parameterMaximums
+    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+      1.0f, 10.0f, 180.0f, 1.0f, 1.0f };
+constexpr std::array<float, 13> parameterSteps
+    { 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f,
+      0.01f, 0.05f, 1.0f, 0.01f, 0.01f };
+constexpr std::array<float, 13> parameterDefaults
+    { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+      0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 
 bool sameParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -35,6 +41,7 @@ bool sameParameters (const TransferCurveParameters& a, const TransferCurveParame
 
     return sameFloat (a.a1, b.a1) && sameFloat (a.a2, b.a2) && sameFloat (a.a3, b.a3)
         && sameFloat (a.a4, b.a4) && sameFloat (a.a5, b.a5)
+        && sameFloat (a.a6, b.a6) && sameFloat (a.a7, b.a7) && sameFloat (a.a8, b.a8)
         && sameFloat (a.depth, b.depth) && sameFloat (a.frequency, b.frequency)
         && sameFloat (a.phaseDegrees, b.phaseDegrees)
         && sameFloat (a.clippingAmount, b.clippingAmount)
@@ -537,9 +544,9 @@ void PkDistAudioProcessorEditor::resized()
 
     for (size_t i = 0; i < sliders.size(); ++i)
     {
-        const auto groupIndex = i < 5 ? 0 : (i < 8 ? 1 : 2);
-        const auto firstIndex = groupIndex == 0 ? 0 : (groupIndex == 1 ? 5 : 8);
-        const auto itemCount = groupIndex == 0 ? 5 : (groupIndex == 1 ? 3 : 2);
+        const auto groupIndex = i < 8 ? 0 : (i < 11 ? 1 : 2);
+        const auto firstIndex = groupIndex == 0 ? 0 : (groupIndex == 1 ? 8 : 11);
+        const auto itemCount = groupIndex == 0 ? 8 : (groupIndex == 1 ? 3 : 2);
         auto rows = groups[static_cast<size_t> (groupIndex)].getBounds().reduced (ui (18), ui (34));
         const auto rowHeight = rows.getHeight() / itemCount;
         auto row = rows.withY (rows.getY() + static_cast<int> (i - static_cast<size_t> (firstIndex)) * rowHeight)
@@ -552,7 +559,10 @@ void PkDistAudioProcessorEditor::resized()
         row.removeFromLeft (columnGap);
         valueLabels[i].setBounds (row.removeFromRight (valueWidth));
         row.removeFromRight (columnGap);
-        sliders[i].setBounds (row.reduced (0, juce::jmax (ui (5), rowHeight / 3)));
+        const auto verticalInset = groupIndex == 0
+            ? juce::jmax (ui (2), rowHeight / 4)
+            : juce::jmax (ui (5), rowHeight / 3);
+        sliders[i].setBounds (row.reduced (0, verticalInset));
     }
 
     auto optionsArea = optionsPanelBounds.reduced (ui (16), ui (14));

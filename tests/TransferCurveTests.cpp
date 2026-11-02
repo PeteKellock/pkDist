@@ -18,6 +18,18 @@ int main()
         if (! near (evaluateTransferCurve (x, identity), x, 1.0e-12))
             return 1;
 
+    for (const auto order : { 6, 7, 8 })
+    {
+        auto singleTerm = identity;
+        const auto coefficient = order == 6 ? &TransferCurveParameters::a6
+                               : order == 7 ? &TransferCurveParameters::a7
+                                            : &TransferCurveParameters::a8;
+        singleTerm.*coefficient = 1.0;
+        const auto expected = 0.5 + std::pow (0.5, order);
+        if (! near (evaluateTransferCurve (0.5, singleTerm), expected, 1.0e-12))
+            return 10 + order;
+    }
+
     if (! near (calculateTransferCurveGain (identity), 1.0, 1.0e-12))
         return 2;
 

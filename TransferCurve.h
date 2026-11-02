@@ -16,6 +16,9 @@ struct TransferCurveParameters
     double a3 = 0.0;
     double a4 = 0.0;
     double a5 = 0.0;
+    double a6 = 0.0;
+    double a7 = 0.0;
+    double a8 = 0.0;
     double depth = 0.0;
     double frequency = 0.0;
     double phaseDegrees = 0.0;
@@ -27,8 +30,11 @@ struct TransferCurveParameters
 inline double evaluateTransferCurve (double x, const TransferCurveParameters& p)
 {
     const auto x2 = x * x;
+    const auto x4 = x2 * x2;
+    const auto x6 = x4 * x2;
     const auto polynomial = p.a1 * x + p.a2 * x2 + p.a3 * x2 * x
-                          + p.a4 * x2 * x2 + p.a5 * x2 * x2 * x;
+                          + p.a4 * x4 + p.a5 * x4 * x
+                          + p.a6 * x6 + p.a7 * x6 * x + p.a8 * x4 * x4;
     const auto phase = p.phaseDegrees * (transferCurvePi / 180.0);
     const auto shaped = polynomial + p.depth * std::sin (2.0 * transferCurvePi * p.frequency * x + phase);
     const auto clipBlend = std::sqrt (std::clamp (p.clippingAmount, 0.0, 1.0));

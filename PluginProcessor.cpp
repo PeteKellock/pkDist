@@ -6,8 +6,9 @@
 
 namespace
 {
-constexpr std::array<const char*, 10> curveParameterIDs
-    { "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount", "threshold", "a1" };
+constexpr std::array<const char*, 13> curveParameterIDs
+    { "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount", "threshold",
+      "a1", "a6", "a7", "a8" };
 
 bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -18,6 +19,7 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
 
     return sameFloat (a.a1, b.a1) && sameFloat (a.a2, b.a2) && sameFloat (a.a3, b.a3)
         && sameFloat (a.a4, b.a4) && sameFloat (a.a5, b.a5)
+        && sameFloat (a.a6, b.a6) && sameFloat (a.a7, b.a7) && sameFloat (a.a8, b.a8)
         && sameFloat (a.depth, b.depth) && sameFloat (a.frequency, b.frequency)
         && sameFloat (a.phaseDegrees, b.phaseDegrees)
         && sameFloat (a.clippingAmount, b.clippingAmount)
@@ -25,13 +27,14 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
         && a.rmsNormalize == b.rmsNormalize;
 }
 
-std::array<float, 10> getCurveValues (const TransferCurveParameters& p)
+std::array<float, 13> getCurveValues (const TransferCurveParameters& p)
 {
     return { static_cast<float> (p.a2), static_cast<float> (p.a3),
              static_cast<float> (p.a4), static_cast<float> (p.a5),
              static_cast<float> (p.depth), static_cast<float> (p.frequency),
              static_cast<float> (p.phaseDegrees), static_cast<float> (p.clippingAmount),
-             static_cast<float> (p.threshold), static_cast<float> (p.a1) };
+             static_cast<float> (p.threshold), static_cast<float> (p.a1),
+             static_cast<float> (p.a6), static_cast<float> (p.a7), static_cast<float> (p.a8) };
 }
 }
 
@@ -86,6 +89,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
         juce::ParameterID { "rmsNormalize", 1 }, "Normalize (RMS)", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "removeDc", 1 }, "Remove DC Offset", false));
+    addFloat ("a6", "a6", -1.0f, 1.0f, 0.01f, 0.0f);
+    addFloat ("a7", "a7", -1.0f, 1.0f, 0.01f, 0.0f);
+    addFloat ("a8", "a8", -1.0f, 1.0f, 0.01f, 0.0f);
     return layout;
 }
 
@@ -176,6 +182,9 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         current.clippingAmount = smoothedCurveParameters[7].getNextValue();
         current.threshold = smoothedCurveParameters[8].getNextValue();
         current.a1 = smoothedCurveParameters[9].getNextValue();
+        current.a6 = smoothedCurveParameters[10].getNextValue();
+        current.a7 = smoothedCurveParameters[11].getNextValue();
+        current.a8 = smoothedCurveParameters[12].getNextValue();
         const auto amount = smoothedAmount.getNextValue();
         const auto normalizationGain = smoothedNormalizationGain.getNextValue();
         const auto dcMix = smoothedDcMix.getNextValue();
@@ -215,6 +224,9 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
     p.clippingAmount = curveParameters[7]->load (std::memory_order_relaxed);
     p.threshold = curveParameters[8]->load (std::memory_order_relaxed);
     p.a1 = curveParameters[9]->load (std::memory_order_relaxed);
+    p.a6 = curveParameters[10]->load (std::memory_order_relaxed);
+    p.a7 = curveParameters[11]->load (std::memory_order_relaxed);
+    p.a8 = curveParameters[12]->load (std::memory_order_relaxed);
     p.rmsNormalize = rmsNormalizeParameter->load (std::memory_order_relaxed) >= 0.5f;
     return p;
 }
@@ -245,7 +257,7 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     if (before == 0 || (before & 1u) != 0)
         return false;
 
-    std::array<float, 10> values {};
+    std::array<float, 13> values {};
     for (size_t i = 0; i < values.size(); ++i)
         values[i] = normalizationMailbox[i].load (std::memory_order_seq_cst);
     const auto rmsEnabled = normalizationMailboxRmsEnabled.load (std::memory_order_seq_cst);
@@ -263,6 +275,9 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     p.clippingAmount = values[7];
     p.threshold = values[8];
     p.a1 = values[9];
+    p.a6 = values[10];
+    p.a7 = values[11];
+    p.a8 = values[12];
     p.rmsNormalize = rmsEnabled;
     sequence = after;
     return true;
