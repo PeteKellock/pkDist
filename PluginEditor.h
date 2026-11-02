@@ -40,6 +40,9 @@ private:
     std::array<float, pointCount> curveValues {};
     std::array<float, pointCount> waveformValues {};
     TransferCurveParameters lastParameters;
+    float lastAmount = 0.0f;
+    float lastDcMix = 0.0f;
+    double lastSampleRate = 0.0;
     bool hasParameters = false;
 };
 

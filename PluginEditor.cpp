@@ -34,6 +34,16 @@ bool sameParameters (const TransferCurveParameters& a, const TransferCurveParame
         && sameFloat (a.threshold, b.threshold)
         && a.normalize == b.normalize;
 }
+
+bool sameFloat (float a, float b)
+{
+    return std::memcmp (&a, &b, sizeof (float)) == 0;
+}
+
+bool sameDouble (double a, double b)
+{
+    return std::memcmp (&a, &b, sizeof (double)) == 0;
+}
 }
 
 PkDistLookAndFeel::PkDistLookAndFeel()
@@ -96,7 +106,7 @@ void PkDistLookAndFeel::drawToggleButton (juce::Graphics& graphics, juce::Toggle
     graphics.fillEllipse (thumbX, track.getCentreY() - thumbDiameter * 0.5f,
                           thumbDiameter, thumbDiameter);
 
-    auto textArea = bounds.withRight (switchX - 8.0f);
+    auto textArea = bounds.withRight (switchX - 12.0f);
     graphics.setColour (button.findColour (juce::ToggleButton::textColourId));
     graphics.setFont (juce::Font (juce::FontOptions (15.0f)));
     graphics.drawFittedText (button.getButtonText(), textArea.toNearestInt(),
@@ -151,21 +161,54 @@ TransferCurveDisplay::TransferCurveDisplay (PkDistAudioProcessor& audioProcessor
 void TransferCurveDisplay::timerCallback()
 {
     const auto parameters = processor.getTransferCurveParameters();
-    if (hasParameters && sameParameters (parameters, lastParameters))
+    const auto amount = processor.parameters.getRawParameterValue ("amount")->load();
+    const auto dcMix = processor.parameters.getRawParameterValue ("removeDc")->load();
+    const auto sampleRate = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 44100.0;
+    if (hasParameters && sameParameters (parameters, lastParameters)
+        && sameFloat (amount, lastAmount) && sameFloat (dcMix, lastDcMix)
+        && sameDouble (sampleRate, lastSampleRate))
         return;
 
     lastParameters = parameters;
+    lastAmount = amount;
+    lastDcMix = dcMix;
+    lastSampleRate = sampleRate;
     hasParameters = true;
     const auto gain = calculateTransferCurveGain (parameters);
     const auto twoPi = 2.0 * std::acos (-1.0);
+    const auto dcFilterCoefficient = std::exp (-twoPi * 5.0 / sampleRate);
+    auto previousDcInput = 0.0;
+    auto previousDcOutput = 0.0;
+
+    constexpr size_t samplesPerCycle = 256;
+    constexpr double settlingTimeConstants = 10.0;
+    const auto settlingSamples = settlingTimeConstants * sampleRate / (twoPi * 5.0);
+    const auto settlingCycles = static_cast<size_t> (std::ceil (settlingSamples / samplesPerCycle));
+    const auto warmupSamples = settlingCycles * samplesPerCycle;
+    const auto totalSamples = warmupSamples + pointCount - 1;
 
     for (size_t i = 0; i < pointCount; ++i)
     {
         const auto proportion = static_cast<double> (i) / static_cast<double> (pointCount - 1);
         const auto x = -1.0 + 2.0 * proportion;
         curveValues[i] = static_cast<float> (gain * evaluateTransferCurve (x, parameters));
-        const auto waveInput = std::sin (twoPi * 2.0 * proportion);
-        waveformValues[i] = static_cast<float> (gain * evaluateTransferCurve (waveInput, parameters));
+    }
+
+    for (size_t sampleIndex = 0; sampleIndex <= totalSamples; ++sampleIndex)
+    {
+        const auto waveInput = std::sin (twoPi * static_cast<double> (sampleIndex)
+                                         / static_cast<double> (samplesPerCycle));
+        const auto dry = waveInput;
+        const auto normalized = gain * evaluateTransferCurve (dry, parameters);
+        const auto blocked = normalized - previousDcInput + dcFilterCoefficient * previousDcOutput;
+        previousDcInput = normalized;
+        previousDcOutput = blocked;
+        const auto processed = normalized + dcMix * (blocked - normalized);
+        if (sampleIndex >= warmupSamples)
+        {
+            const auto displayIndex = sampleIndex - warmupSamples;
+            waveformValues[displayIndex] = static_cast<float> (dry + amount * (processed - dry));
+        }
     }
 
     repaint();
@@ -183,7 +226,7 @@ void TransferCurveDisplay::paint (juce::Graphics& graphics)
               "Input x: -1 to 1 | static transfer output",
               curveValues, false);
     drawPlot (graphics, area, "Sine Response",
-              "Two sine cycles | memoryless; excludes DC blocking",
+              "Two sine cycles | complete processed output",
               waveformValues, true);
 }
 
@@ -285,7 +328,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     for (auto& group : groups)
         addAndMakeVisible (group);
 
-    amountLabel.setText ("Amount", juce::dontSendNotification);
+    amountLabel.setText ("Dry/Wet", juce::dontSendNotification);
     amountLabel.setJustificationType (juce::Justification::centredLeft);
     amountLabel.setFont (juce::Font (juce::FontOptions (20.0f).withStyle ("Bold")));
     amountValueLabel.setJustificationType (juce::Justification::centredRight);
@@ -475,10 +518,22 @@ void PkDistAudioProcessorEditor::resized()
     }
 
     auto optionsArea = optionsPanelBounds.reduced (16, 14);
-    const auto toggleWidth = (optionsArea.getWidth() - 12) / 2;
-    normalizeToggle.setBounds (optionsArea.removeFromLeft (toggleWidth).withHeight (38));
-    optionsArea.removeFromLeft (12);
-    dcToggle.setBounds (optionsArea.removeFromTop (38));
+    constexpr auto switchWidth = 48;
+    constexpr auto labelSwitchGap = 12;
+    constexpr auto pairGap = 24;
+    const juce::Font toggleFont (juce::FontOptions (15.0f));
+    const auto normalizeWidth = juce::roundToInt (
+        juce::GlyphArrangement::getStringWidth (toggleFont, normalizeToggle.getButtonText())
+        + labelSwitchGap + switchWidth + 4.0f);
+    const auto dcWidth = juce::roundToInt (
+        juce::GlyphArrangement::getStringWidth (toggleFont, dcToggle.getButtonText())
+        + labelSwitchGap + switchWidth + 4.0f);
+    const auto pairWidth = normalizeWidth + pairGap + dcWidth;
+    auto toggleX = optionsArea.getX() + (optionsArea.getWidth() - pairWidth) / 2;
+    const auto toggleY = optionsArea.getY();
+    normalizeToggle.setBounds (toggleX, toggleY, normalizeWidth, 38);
+    toggleX += normalizeWidth + pairGap;
+    dcToggle.setBounds (toggleX, toggleY, dcWidth, 38);
 
     auto buttonArea = optionsPanelBounds.reduced (16, 14);
     auto buttons = buttonArea.removeFromBottom (44);
