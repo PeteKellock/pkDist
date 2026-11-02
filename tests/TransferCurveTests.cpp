@@ -35,6 +35,44 @@ int main()
     if (! near (findTransferCurvePeak (linear), 1.0, 1.0e-12))
         return 1;
 
+    for (const auto x : { -1.0, -0.5, 0.0, 0.5, 1.0 })
+        if (! near (evaluateTransferCurve (x, linear), x, 1.0e-12))
+            return 10;
+
+    auto directFirstOrder = linear;
+    directFirstOrder.a1 = 0.5;
+    if (! near (evaluateTransferCurve (1.0, directFirstOrder), 0.5, 1.0e-12))
+        return 11;
+
+    TransferCurveParameters zeroCurve;
+    zeroCurve.a1 = 0.0;
+    zeroCurve.normalize = true;
+    const auto zeroGain = calculateTransferCurveGain (zeroCurve);
+    if (! near (findTransferCurvePeak (zeroCurve), 0.0, 1.0e-12)
+        || ! near (zeroGain, 10.0, 1.0e-12)
+        || ! std::isfinite (zeroGain)
+        || ! std::isfinite (zeroGain * evaluateTransferCurve (0.75, zeroCurve)))
+        return 7;
+
+    for (const auto coefficient : { -1.0e-6, 1.0e-6 })
+    {
+        auto nearZero = zeroCurve;
+        nearZero.a1 = coefficient;
+        const auto gain = calculateTransferCurveGain (nearZero);
+        const auto output = gain * evaluateTransferCurve (1.0, nearZero);
+        if (! near (gain, 10.0, 1.0e-12) || ! std::isfinite (gain)
+            || ! std::isfinite (output) || ! near (output, coefficient * 10.0, 1.0e-12))
+            return 8;
+    }
+
+    TransferCurveParameters otherCurveTerms;
+    otherCurveTerms.a1 = 0.0;
+    otherCurveTerms.a2 = 0.5;
+    otherCurveTerms.normalize = true;
+    if (! near (findTransferCurvePeak (otherCurveTerms), 0.5, 1.0e-12)
+        || ! near (calculateTransferCurveGain (otherCurveTerms), 2.0, 1.0e-12))
+        return 9;
+
     TransferCurveParameters interior;
     interior.a3 = -1.0;
     const auto knownInteriorPeak = 2.0 / (3.0 * std::sqrt (3.0));

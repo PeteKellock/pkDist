@@ -56,11 +56,11 @@ private:
     bool readNormalizationSnapshot (TransferCurveParameters& snapshot, uint64_t& sequence) const;
 
     std::atomic<float>* amountParameter = nullptr;
-    std::array<std::atomic<float>*, 9> curveParameters {};
+    std::array<std::atomic<float>*, 10> curveParameters {};
     std::atomic<float>* normalizeParameter = nullptr;
     std::atomic<float>* removeDcParameter = nullptr;
 
-    std::array<std::atomic<float>, 9> normalizationMailbox {};
+    std::array<std::atomic<float>, 10> normalizationMailbox {};
     std::atomic<bool> normalizationMailboxEnabled { false };
     std::atomic<uint64_t> mailboxSequence { 0 };
     std::atomic<float> computedNormalizationGain { 1.0f };
@@ -69,7 +69,7 @@ private:
     bool hasSubmittedSnapshot = false;
     uint64_t lastSubmittedSequence = 0;
 
-    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 9> smoothedCurveParameters;
+    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 10> smoothedCurveParameters;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedAmount;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedNormalizationGain;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedDcMix;

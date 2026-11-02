@@ -5,9 +5,11 @@
 #include <cmath>
 
 constexpr double transferCurvePi = 3.14159265358979323846264338327950288;
+constexpr double minimumNormalizationPeak = 0.1;
 
 struct TransferCurveParameters
 {
+    double a1 = 1.0;
     double a2 = 0.0;
     double a3 = 0.0;
     double a4 = 0.0;
@@ -23,7 +25,7 @@ struct TransferCurveParameters
 inline double evaluateTransferCurve (double x, const TransferCurveParameters& p)
 {
     const auto x2 = x * x;
-    const auto polynomial = x + p.a2 * x2 + p.a3 * x2 * x
+    const auto polynomial = p.a1 * x + p.a2 * x2 + p.a3 * x2 * x
                           + p.a4 * x2 * x2 + p.a5 * x2 * x2 * x;
     const auto phase = p.phaseDegrees * (transferCurvePi / 180.0);
     const auto shaped = polynomial + p.depth * std::sin (2.0 * transferCurvePi * p.frequency * x + phase);
@@ -98,5 +100,7 @@ inline double calculateTransferCurveGain (const TransferCurveParameters& p)
         return 1.0;
 
     const auto peak = findTransferCurvePeak (p);
-    return peak > 0.0 ? 1.0 / peak : 1.0;
+    const auto safePeak = std::isfinite (peak) ? std::max (peak, minimumNormalizationPeak)
+                                               : minimumNormalizationPeak;
+    return 1.0 / safePeak;
 }

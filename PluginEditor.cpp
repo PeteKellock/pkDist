@@ -12,17 +12,19 @@ int ui (int value) { return juce::roundToInt (static_cast<float> (value) * uiSca
 float ui (float value) { return value * uiScale; }
 float uiFont (float value) { return std::max (8.0f, ui (value)); }
 
-constexpr std::array<const char*, 9> parameterIDs
-    { "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount", "threshold" };
-constexpr std::array<const char*, 9> parameterNames
-    { "2nd Order", "3rd Order", "4th Order", "5th Order", "Depth", "Frequency",
-      "Phase (deg)", "Clip Amount", "Clip Threshold" };
-constexpr std::array<float, 9> parameterMinimums
-    { -2.0f, -2.0f, -2.0f, -2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-constexpr std::array<float, 9> parameterMaximums
-    { 2.0f, 2.0f, 2.0f, 2.0f, 1.0f, 10.0f, 180.0f, 1.0f, 1.0f };
-constexpr std::array<float, 9> parameterSteps
-    { 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.05f, 1.0f, 0.01f, 0.01f };
+constexpr std::array<const char*, 10> parameterIDs
+    { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount", "threshold" };
+constexpr std::array<const char*, 10> parameterNames
+    { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order", "Depth",
+      "Frequency", "Phase (deg)", "Clip Amount", "Clip Threshold" };
+constexpr std::array<float, 10> parameterMinimums
+    { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+constexpr std::array<float, 10> parameterMaximums
+    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 10.0f, 180.0f, 1.0f, 1.0f };
+constexpr std::array<float, 10> parameterSteps
+    { 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.05f, 1.0f, 0.01f, 0.01f };
+constexpr std::array<float, 10> parameterDefaults
+    { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 
 bool sameParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -31,7 +33,7 @@ bool sameParameters (const TransferCurveParameters& a, const TransferCurveParame
         return std::memcmp (&left, &right, sizeof (double)) == 0;
     };
 
-    return sameFloat (a.a2, b.a2) && sameFloat (a.a3, b.a3)
+    return sameFloat (a.a1, b.a1) && sameFloat (a.a2, b.a2) && sameFloat (a.a3, b.a3)
         && sameFloat (a.a4, b.a4) && sameFloat (a.a5, b.a5)
         && sameFloat (a.depth, b.depth) && sameFloat (a.frequency, b.frequency)
         && sameFloat (a.phaseDegrees, b.phaseDegrees)
@@ -411,8 +413,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
 
     resetButton.onClick = [this]
     {
-        for (auto& slider : sliders)
-            slider.setValue (0.0, juce::sendNotificationSync);
+        for (size_t i = 0; i < sliders.size(); ++i)
+            sliders[i].setValue (parameterDefaults[i], juce::sendNotificationSync);
     };
     randomizeButton.onClick = [this]
     {
@@ -530,9 +532,9 @@ void PkDistAudioProcessorEditor::resized()
 
     for (size_t i = 0; i < sliders.size(); ++i)
     {
-        const auto groupIndex = i < 4 ? 0 : (i < 7 ? 1 : 2);
-        const auto firstIndex = groupIndex == 0 ? 0 : (groupIndex == 1 ? 4 : 7);
-        const auto itemCount = groupIndex == 0 ? 4 : (groupIndex == 1 ? 3 : 2);
+        const auto groupIndex = i < 5 ? 0 : (i < 8 ? 1 : 2);
+        const auto firstIndex = groupIndex == 0 ? 0 : (groupIndex == 1 ? 5 : 8);
+        const auto itemCount = groupIndex == 0 ? 5 : (groupIndex == 1 ? 3 : 2);
         auto rows = groups[static_cast<size_t> (groupIndex)].getBounds().reduced (ui (18), ui (34));
         const auto rowHeight = rows.getHeight() / itemCount;
         auto row = rows.withY (rows.getY() + static_cast<int> (i - static_cast<size_t> (firstIndex)) * rowHeight)

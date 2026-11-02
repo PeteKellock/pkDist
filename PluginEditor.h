@@ -72,15 +72,15 @@ private:
     juce::Slider amountSlider;
     juce::Label amountLabel;
     juce::Label amountValueLabel;
-    std::array<juce::Slider, 9> sliders;
-    std::array<juce::Label, 9> parameterLabels;
-    std::array<juce::Label, 9> valueLabels;
+    std::array<juce::Slider, 10> sliders;
+    std::array<juce::Label, 10> parameterLabels;
+    std::array<juce::Label, 10> valueLabels;
     juce::ToggleButton normalizeToggle;
     juce::ToggleButton dcToggle;
     juce::TextButton resetButton { "Reset" };
     juce::TextButton randomizeButton { "Randomize" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;
-    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 9> sliderAttachments;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 10> sliderAttachments;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> normalizeAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> dcAttachment;
 
