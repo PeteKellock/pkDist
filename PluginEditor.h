@@ -45,10 +45,13 @@ private:
     std::array<float, pointCount> curveValues {};
     std::array<float, pointCount> waveformValues {};
     TransferCurveParameters lastParameters;
+    TransferCurveParameters lastGainParameters;
+    double lastCalculatedGain = 1.0;
     float lastAmount = 0.0f;
     float lastDcMix = 0.0f;
     double lastSampleRate = 0.0;
     bool hasParameters = false;
+    bool hasGainParameters = false;
 };
 
 class PkDistAudioProcessorEditor final : public juce::AudioProcessorEditor
@@ -75,13 +78,13 @@ private:
     std::array<juce::Slider, 10> sliders;
     std::array<juce::Label, 10> parameterLabels;
     std::array<juce::Label, 10> valueLabels;
-    juce::ToggleButton normalizeToggle;
+    juce::ToggleButton rmsToggle;
     juce::ToggleButton dcToggle;
     juce::TextButton resetButton { "Reset" };
     juce::TextButton randomizeButton { "Randomize" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 10> sliderAttachments;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> normalizeAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> rmsAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> dcAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PkDistAudioProcessorEditor)

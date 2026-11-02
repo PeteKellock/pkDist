@@ -22,7 +22,7 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
         && sameFloat (a.phaseDegrees, b.phaseDegrees)
         && sameFloat (a.clippingAmount, b.clippingAmount)
         && sameFloat (a.threshold, b.threshold)
-        && a.normalize == b.normalize;
+        && a.rmsNormalize == b.rmsNormalize;
 }
 
 std::array<float, 10> getCurveValues (const TransferCurveParameters& p)
@@ -39,11 +39,11 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     : AudioProcessor (BusesProperties()
                         .withInput  ("Input", juce::AudioChannelSet::stereo(), true)
                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      juce::Thread ("pkDist normalization peak search"),
+      juce::Thread ("pkDist RMS normalization"),
       parameters (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
     amountParameter = parameters.getRawParameterValue ("amount");
-    normalizeParameter = parameters.getRawParameterValue ("normalize");
+    rmsNormalizeParameter = parameters.getRawParameterValue ("rmsNormalize");
     removeDcParameter = parameters.getRawParameterValue ("removeDc");
 
     for (size_t i = 0; i < curveParameterIDs.size(); ++i)
@@ -83,7 +83,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     addFloat ("threshold", "Clip threshold R", 0.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("a1", "a1", -1.0f, 1.0f, 0.01f, 1.0f);
     layout.add (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "normalize", 1 }, "Normalize", false));
+        juce::ParameterID { "rmsNormalize", 1 }, "Normalize (RMS)", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "removeDc", 1 }, "Remove DC Offset", false));
     return layout;
@@ -147,7 +147,7 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     smoothedDcMix.setTargetValue (removeDcParameter->load (std::memory_order_relaxed));
 
     auto normalizationTarget = 1.0f;
-    if (snapshot.normalize)
+    if (snapshot.rmsNormalize)
     {
         const auto resultSequence = computedNormalizationSequence.load (std::memory_order_acquire);
         if (resultSequence != 0 && resultSequence == lastSubmittedSequence)
@@ -215,7 +215,7 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
     p.clippingAmount = curveParameters[7]->load (std::memory_order_relaxed);
     p.threshold = curveParameters[8]->load (std::memory_order_relaxed);
     p.a1 = curveParameters[9]->load (std::memory_order_relaxed);
-    p.normalize = normalizeParameter->load (std::memory_order_relaxed) >= 0.5f;
+    p.rmsNormalize = rmsNormalizeParameter->load (std::memory_order_relaxed) >= 0.5f;
     return p;
 }
 
@@ -232,7 +232,7 @@ void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurvePara
     const auto values = getCurveValues (p);
     for (size_t i = 0; i < values.size(); ++i)
         normalizationMailbox[i].store (values[i], std::memory_order_seq_cst);
-    normalizationMailboxEnabled.store (p.normalize, std::memory_order_seq_cst);
+    normalizationMailboxRmsEnabled.store (p.rmsNormalize, std::memory_order_seq_cst);
     const auto evenSequence = oddSequence + 1;
     lastSubmittedSequence = evenSequence;
     mailboxSequence.store (evenSequence, std::memory_order_seq_cst);
@@ -248,7 +248,7 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     std::array<float, 10> values {};
     for (size_t i = 0; i < values.size(); ++i)
         values[i] = normalizationMailbox[i].load (std::memory_order_seq_cst);
-    const auto enabled = normalizationMailboxEnabled.load (std::memory_order_seq_cst);
+    const auto rmsEnabled = normalizationMailboxRmsEnabled.load (std::memory_order_seq_cst);
     const auto after = mailboxSequence.load (std::memory_order_seq_cst);
     if (before != after || (after & 1u) != 0)
         return false;
@@ -263,7 +263,7 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     p.clippingAmount = values[7];
     p.threshold = values[8];
     p.a1 = values[9];
-    p.normalize = enabled;
+    p.rmsNormalize = rmsEnabled;
     sequence = after;
     return true;
 }

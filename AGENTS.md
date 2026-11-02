@@ -66,21 +66,20 @@ All parameters are APVTS parameters, attached to the UI and available to the hos
 | Phase | 0–180 degrees | 1 degree | 0 |
 | Clipping amount C | 0–1 | 0.01 | 0 |
 | Clip threshold R | 0–1 | 0.01 | 0 |
-| Normalize | Boolean | — | Off |
+| Normalize (RMS) | Boolean | — | Off |
 | Remove DC Offset | Boolean | — | Off |
 
 The APVTS state is serialized as XML for host state save/restore. The UI's Reset Sliders and Randomize Sliders buttons affect only the nine transfer-curve sliders; they do not change Amount or either toggle.
 
 ### Normalization and DC removal
 
-- Normalize computes a gain from the peak absolute transfer-curve output over input `[-1, 1]`, then applies the reciprocal peak (or unity when the peak is zero). A worker thread performs the peak search using a mailbox snapshot; stale results are discarded. The audio callback uses a result only when its sequence matches the latest submitted snapshot.
-- The current peak search samples 32,768 intervals and refines detected sampled local maxima with 48 golden-section iterations. This describes the implementation; do not describe it as a formal proof of a global maximum.
+- Normalize (RMS) computes static loudness compensation from a deterministic broadband reference at four input amplitudes. It compares dry and wet RMS, with gain capped at 10×. A worker thread calculates the gain from a mailbox snapshot; stale results are discarded. The audio callback uses a result only when its sequence matches the latest submitted snapshot and applies existing gain smoothing.
 - Remove DC Offset crossfades to a first-order 5 Hz high-pass on the normalized processed signal before the Amount dry/processed blend. It has its own smoothed mix control.
 - Do not add oversampling, other distortion algorithms, psychoacoustic-similarity evaluation, or other deferred systems unless the user explicitly requests them.
 
 ### User interface and graphs
 
-- The editor has an Amount horizontal slider and numeric value, nine labelled/value-displayed transfer-curve sliders arranged under Polynomial, Sinusoid, and Clipping groups, Normalize and Remove DC Offset toggles, Reset Sliders and Randomize Sliders buttons, and two graphs.
+- The editor has an Amount horizontal slider and numeric value, nine labelled/value-displayed transfer-curve sliders arranged under Polynomial, Sinusoid, and Clipping groups, Normalize (RMS) and Remove DC Offset toggles, Reset Sliders and Randomize Sliders buttons, and two graphs.
 - The transfer-curve graph samples the normalized static transfer curve from `x=-1` to `1`. The second graph shows the memoryless response to a two-cycle sine input. It does not include the Amount dry blend or DC blocking; its footer states that DC blocking is excluded.
 - The graph refreshes at 15 Hz when transfer-curve parameters change. Its vertical display range is fixed at −1.5 to 1.5.
 - The editor displays the generated build timestamp. This is informational and does not replace checking which executable was built.
@@ -89,7 +88,7 @@ The APVTS state is serialized as XML for host state save/restore. The UI's Reset
 
 - Prefer straightforward, readable C++ and JUCE conventions. Make focused, incremental changes and avoid unnecessary abstractions, dependencies, or features.
 - Work in small steps. Explain the current step briefly, then wait for the user's result or approval before proceeding to the next substantial stage.
-- Keep the audio callback real-time safe: do not add file I/O, blocking work, dynamic allocation, or locks there. Expensive peak searches belong on the existing worker thread or another explicitly designed non-audio path.
+- Keep the audio callback real-time safe: do not add file I/O, blocking work, dynamic allocation, or locks there. Static normalization calculations belong on the existing worker thread or another explicitly designed non-audio path.
 - Preserve existing behaviour unless the requested change requires otherwise. Do not change the distortion curve, parameter mappings, UI, or project identity as incidental cleanup.
 - When the user requests a plan-first approach, explain proposed source changes and wait for approval before editing. Otherwise, use judgment and proceed within the task's scope.
 - The user prefers CLI commands to be run through the VS Code integrated terminal and prefers exact commands with brief explanations when terminal instructions are needed.

@@ -57,11 +57,11 @@ private:
 
     std::atomic<float>* amountParameter = nullptr;
     std::array<std::atomic<float>*, 10> curveParameters {};
-    std::atomic<float>* normalizeParameter = nullptr;
+    std::atomic<float>* rmsNormalizeParameter = nullptr;
     std::atomic<float>* removeDcParameter = nullptr;
 
     std::array<std::atomic<float>, 10> normalizationMailbox {};
-    std::atomic<bool> normalizationMailboxEnabled { false };
+    std::atomic<bool> normalizationMailboxRmsEnabled { false };
     std::atomic<uint64_t> mailboxSequence { 0 };
     std::atomic<float> computedNormalizationGain { 1.0f };
     std::atomic<uint64_t> computedNormalizationSequence { 0 };

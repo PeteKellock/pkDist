@@ -39,7 +39,7 @@ bool sameParameters (const TransferCurveParameters& a, const TransferCurveParame
         && sameFloat (a.phaseDegrees, b.phaseDegrees)
         && sameFloat (a.clippingAmount, b.clippingAmount)
         && sameFloat (a.threshold, b.threshold)
-        && a.normalize == b.normalize;
+        && a.rmsNormalize == b.rmsNormalize;
 }
 
 bool sameFloat (float a, float b)
@@ -202,7 +202,13 @@ void TransferCurveDisplay::timerCallback()
     lastDcMix = dcMix;
     lastSampleRate = sampleRate;
     hasParameters = true;
-    const auto gain = calculateTransferCurveGain (parameters);
+    if (! hasGainParameters || ! sameParameters (parameters, lastGainParameters))
+    {
+        lastCalculatedGain = calculateTransferCurveGain (parameters);
+        lastGainParameters = parameters;
+        hasGainParameters = true;
+    }
+    const auto gain = lastCalculatedGain;
     const auto twoPi = 2.0 * std::acos (-1.0);
     const auto dcFilterCoefficient = std::exp (-twoPi * 5.0 / sampleRate);
     auto previousDcInput = 0.0;
@@ -401,16 +407,15 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         slider.onValueChange();
     }
 
-    normalizeToggle.setButtonText ("Normalize");
+    rmsToggle.setButtonText ("Normalize (RMS)");
     dcToggle.setButtonText ("Remove DC");
     dcToggle.setTooltip ("A 5 Hz high-pass filter removes DC and slightly affects very low frequencies.");
-    addAndMakeVisible (normalizeToggle);
+    addAndMakeVisible (rmsToggle);
     addAndMakeVisible (dcToggle);
-    normalizeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
-        pluginProcessor.parameters, "normalize", normalizeToggle);
+    rmsAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        pluginProcessor.parameters, "rmsNormalize", rmsToggle);
     dcAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         pluginProcessor.parameters, "removeDc", dcToggle);
-
     resetButton.onClick = [this]
     {
         for (size_t i = 0; i < sliders.size(); ++i)
@@ -554,14 +559,16 @@ void PkDistAudioProcessorEditor::resized()
     const auto switchWidth = juce::roundToInt (std::max (32.0f, ui (48.0f)));
     constexpr auto labelSwitchGap = 12;
     const juce::Font toggleFont (juce::FontOptions (uiFont (20.0f)));
-    const auto normalizeWidth = juce::roundToInt (
-        juce::GlyphArrangement::getStringWidth (toggleFont, normalizeToggle.getButtonText())
-        + labelSwitchGap + switchWidth + ui (4.0f));
-    const auto dcWidth = juce::roundToInt (
-        juce::GlyphArrangement::getStringWidth (toggleFont, dcToggle.getButtonText())
-        + labelSwitchGap + switchWidth + ui (4.0f));
+    const auto toggleWidth = [&] (const juce::ToggleButton& toggle)
+    {
+        return juce::roundToInt (
+            juce::GlyphArrangement::getStringWidth (toggleFont, toggle.getButtonText())
+            + labelSwitchGap + switchWidth + ui (4.0f));
+    };
+    const auto rmsWidth = toggleWidth (rmsToggle);
+    const auto dcWidth = toggleWidth (dcToggle);
     const auto toggleY = optionsArea.getY();
-    normalizeToggle.setBounds (optionsArea.getX(), toggleY, normalizeWidth, ui (38));
+    rmsToggle.setBounds (optionsArea.getX(), toggleY, rmsWidth, ui (38));
     dcToggle.setBounds (optionsArea.getRight() - dcWidth, toggleY, dcWidth, ui (38));
 
     auto buttonArea = optionsPanelBounds.reduced (ui (16), ui (14));
