@@ -7,6 +7,11 @@
 
 namespace
 {
+constexpr float uiScale = 0.6f;
+int ui (int value) { return juce::roundToInt (static_cast<float> (value) * uiScale); }
+float ui (float value) { return value * uiScale; }
+float uiFont (float value) { return std::max (8.0f, ui (value)); }
+
 constexpr std::array<const char*, 9> parameterIDs
     { "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount", "threshold" };
 constexpr std::array<const char*, 9> parameterNames
@@ -61,6 +66,27 @@ PkDistLookAndFeel::PkDistLookAndFeel()
     setColour (juce::TextButton::textColourOnId, juce::Colour (0xffffffff));
 }
 
+juce::Font PkDistLookAndFeel::getTextButtonFont (juce::TextButton&, int buttonHeight)
+{
+    juce::ignoreUnused (buttonHeight);
+    return juce::Font (juce::FontOptions (uiFont (19.0f)));
+}
+
+void PkDistLookAndFeel::drawGroupComponentOutline (juce::Graphics& graphics, int width, int height,
+                                                    const juce::String& text,
+                                                    const juce::Justification& position,
+                                                    juce::GroupComponent& group)
+{
+    graphics.saveState();
+    constexpr auto groupDrawingScale = 0.8f;
+    graphics.addTransform (juce::AffineTransform::scale (groupDrawingScale));
+    juce::LookAndFeel_V4::drawGroupComponentOutline (
+        graphics, juce::roundToInt (static_cast<float> (width) / groupDrawingScale),
+        juce::roundToInt (static_cast<float> (height) / groupDrawingScale),
+                                                      text, position, group);
+    graphics.restoreState();
+}
+
 void PkDistLookAndFeel::drawButtonBackground (juce::Graphics& graphics, juce::Button& button,
                                               const juce::Colour& backgroundColour,
                                               bool shouldDrawButtonAsHighlighted,
@@ -72,20 +98,20 @@ void PkDistLookAndFeel::drawButtonBackground (juce::Graphics& graphics, juce::Bu
     else if (shouldDrawButtonAsHighlighted)
         colour = colour.brighter (0.08f);
 
-    auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
+    auto bounds = button.getLocalBounds().toFloat().reduced (ui (1.0f));
     graphics.setColour (colour);
-    graphics.fillRoundedRectangle (bounds, 7.0f);
+    graphics.fillRoundedRectangle (bounds, ui (7.0f));
     graphics.setColour (juce::Colour (0xff686c71));
-    graphics.drawRoundedRectangle (bounds, 7.0f, 1.0f);
+    graphics.drawRoundedRectangle (bounds, ui (7.0f), ui (1.0f));
 }
 
 void PkDistLookAndFeel::drawToggleButton (juce::Graphics& graphics, juce::ToggleButton& button,
                                           bool shouldDrawButtonAsHighlighted,
                                           bool shouldDrawButtonAsDown)
 {
-    auto bounds = button.getLocalBounds().toFloat().reduced (2.0f, 3.0f);
-    constexpr auto switchWidth = 48.0f;
-    constexpr auto switchHeight = 26.0f;
+    auto bounds = button.getLocalBounds().toFloat().reduced (ui (2.0f), ui (3.0f));
+    const auto switchWidth = std::max (32.0f, ui (48.0f));
+    const auto switchHeight = std::max (18.0f, ui (26.0f));
     const auto switchX = bounds.getRight() - switchWidth;
     const auto switchY = bounds.getCentreY() - switchHeight * 0.5f;
     auto track = juce::Rectangle<float> (switchX, switchY, switchWidth, switchHeight);
@@ -99,16 +125,16 @@ void PkDistLookAndFeel::drawToggleButton (juce::Graphics& graphics, juce::Toggle
     graphics.setColour (trackColour);
     graphics.fillRoundedRectangle (track, switchHeight * 0.5f);
 
-    const auto thumbDiameter = switchHeight - 6.0f;
-    const auto thumbX = isOn ? track.getRight() - thumbDiameter - 3.0f
-                             : track.getX() + 3.0f;
+    const auto thumbDiameter = switchHeight - ui (6.0f);
+    const auto thumbX = isOn ? track.getRight() - thumbDiameter - ui (3.0f)
+                             : track.getX() + ui (3.0f);
     graphics.setColour (juce::Colour (0xfff2f3f4));
     graphics.fillEllipse (thumbX, track.getCentreY() - thumbDiameter * 0.5f,
                           thumbDiameter, thumbDiameter);
 
     auto textArea = bounds.withRight (switchX - 12.0f);
     graphics.setColour (button.findColour (juce::ToggleButton::textColourId));
-    graphics.setFont (juce::Font (juce::FontOptions (15.0f)));
+    graphics.setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
     graphics.drawFittedText (button.getButtonText(), textArea.toNearestInt(),
                              juce::Justification::centredLeft, 1);
 }
@@ -127,10 +153,10 @@ void PkDistLookAndFeel::drawLinearSlider (juce::Graphics& graphics, int x, int y
     }
 
     juce::ignoreUnused (minSliderPos, maxSliderPos);
-    constexpr auto trackHeight = 6.0f;
-    auto track = juce::Rectangle<float> (static_cast<float> (x + 7),
+    const auto trackHeight = std::max (4.0f, ui (6.0f));
+    auto track = juce::Rectangle<float> (static_cast<float> (x) + ui (7.0f),
                                           static_cast<float> (y) + height * 0.5f - trackHeight * 0.5f,
-                                          static_cast<float> (juce::jmax (0, width - 14)),
+                                          static_cast<float> (juce::jmax (0, width - ui (14))),
                                           trackHeight);
     const auto thumbX = juce::jlimit (track.getX(), track.getRight(), sliderPos);
 
@@ -139,10 +165,10 @@ void PkDistLookAndFeel::drawLinearSlider (juce::Graphics& graphics, int x, int y
     graphics.setColour (slider.findColour (juce::Slider::trackColourId));
     graphics.fillRoundedRectangle (track.withRight (thumbX), trackHeight * 0.5f);
 
-    constexpr auto thumbDiameter = 17.0f;
+    const auto thumbDiameter = std::max (10.0f, ui (17.0f));
     graphics.setColour (juce::Colour (0xffbfc4ca));
-    graphics.fillEllipse (thumbX - thumbDiameter * 0.5f + 0.7f,
-                          track.getCentreY() - thumbDiameter * 0.5f + 1.0f,
+    graphics.fillEllipse (thumbX - thumbDiameter * 0.5f + ui (0.7f),
+                          track.getCentreY() - thumbDiameter * 0.5f + ui (1.0f),
                           thumbDiameter, thumbDiameter);
     graphics.setColour (slider.findColour (juce::Slider::thumbColourId));
     graphics.fillEllipse (thumbX - thumbDiameter * 0.5f,
@@ -217,7 +243,7 @@ void TransferCurveDisplay::timerCallback()
 void TransferCurveDisplay::paint (juce::Graphics& graphics)
 {
     auto area = getLocalBounds();
-    constexpr auto gap = 12;
+    const auto gap = ui (12);
     const auto width = (area.getWidth() - gap) / 2;
     auto left = area.removeFromLeft (width);
     area.removeFromLeft (gap);
@@ -239,13 +265,13 @@ void TransferCurveDisplay::drawPlot (juce::Graphics& graphics, juce::Rectangle<i
     graphics.setColour (juce::Colour (0xff4a4d50));
     graphics.drawRoundedRectangle (bounds.toFloat(), 7.0f, 1.0f);
 
-    auto plot = bounds.reduced (10, 8);
+    auto plot = bounds.reduced (ui (10), ui (8));
     graphics.setColour (juce::Colour (0xfff2f2f2));
-    graphics.setFont (juce::Font (juce::FontOptions (17.0f).withStyle ("Bold")));
-    graphics.drawText (title, plot.removeFromTop (20), juce::Justification::centredLeft);
-    auto footerArea = plot.removeFromBottom (18);
-    plot.reduce (30, 2);
-    plot.removeFromBottom (12);
+    graphics.setFont (juce::Font (juce::FontOptions (uiFont (17.0f)).withStyle ("Bold")));
+    graphics.drawText (title, plot.removeFromTop (ui (20)), juce::Justification::centredLeft);
+    auto footerArea = plot.removeFromBottom (ui (26));
+    plot.reduce (ui (30), ui (2));
+    plot.removeFromBottom (ui (8));
     if (plot.isEmpty())
         return;
 
@@ -281,7 +307,9 @@ void TransferCurveDisplay::drawPlot (juce::Graphics& graphics, juce::Rectangle<i
         const auto tickValue = waveform ? static_cast<double> (tick) / xTicks
                                         : -1.0 + 2.0 * static_cast<double> (tick) / xTicks;
         graphics.drawText (juce::String (tickValue, waveform && tick != 0 && tick != xTicks ? 2 : 0),
-                           juce::roundToInt (x) - 18, plot.getBottom() + 1, 36, 11,
+                           juce::roundToInt (x) - juce::jmax (ui (18), 12),
+                           plot.getBottom() + ui (1), juce::jmax (ui (36), 24),
+                           juce::jmax (ui (11), 10),
                            juce::Justification::centred);
     }
 
@@ -290,12 +318,14 @@ void TransferCurveDisplay::drawPlot (juce::Graphics& graphics, juce::Rectangle<i
                                  static_cast<float> (plot.getRight()));
 
     graphics.setColour (juce::Colour (0xffe2e4e6));
-    graphics.setFont (juce::Font (juce::FontOptions (10.0f)));
-    graphics.drawFittedText ("1", bounds.getX() + 2, juce::roundToInt (yFor (1.0)) - 6, 26, 12,
+    graphics.setFont (juce::Font (juce::FontOptions (uiFont (10.0f))));
+    const auto axisLabelWidth = juce::jmax (ui (26), 18);
+    const auto axisLabelHeight = juce::jmax (ui (12), 10);
+    graphics.drawFittedText ("1", bounds.getX() + ui (2), juce::roundToInt (yFor (1.0)) - ui (6), axisLabelWidth, axisLabelHeight,
                              juce::Justification::centredRight, 1);
-    graphics.drawFittedText ("0", bounds.getX() + 2, juce::roundToInt (yFor (0.0)) - 6, 26, 12,
+    graphics.drawFittedText ("0", bounds.getX() + ui (2), juce::roundToInt (yFor (0.0)) - ui (6), axisLabelWidth, axisLabelHeight,
                              juce::Justification::centredRight, 1);
-    graphics.drawFittedText ("-1", bounds.getX() + 2, juce::roundToInt (yFor (-1.0)) - 6, 26, 12,
+    graphics.drawFittedText ("-1", bounds.getX() + ui (2), juce::roundToInt (yFor (-1.0)) - ui (6), axisLabelWidth, axisLabelHeight,
                              juce::Justification::centredRight, 1);
 
     juce::Path curve;
@@ -306,11 +336,11 @@ void TransferCurveDisplay::drawPlot (juce::Graphics& graphics, juce::Rectangle<i
     graphics.saveState();
     graphics.reduceClipRegion (plot);
     graphics.setColour (juce::Colour (0xff438fee));
-    graphics.strokePath (curve, juce::PathStrokeType (2.0f));
+    graphics.strokePath (curve, juce::PathStrokeType (ui (2.0f)));
     graphics.restoreState();
 
     graphics.setColour (juce::Colour (0xffb4b7ba));
-    graphics.setFont (juce::Font (juce::FontOptions (10.5f)));
+    graphics.setFont (juce::Font (juce::FontOptions (uiFont (21.0f))));
     graphics.drawFittedText (footer, footerArea, juce::Justification::centredLeft, 1);
 }
 
@@ -330,9 +360,9 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
 
     amountLabel.setText ("Dry/Wet", juce::dontSendNotification);
     amountLabel.setJustificationType (juce::Justification::centredLeft);
-    amountLabel.setFont (juce::Font (juce::FontOptions (20.0f).withStyle ("Bold")));
+    amountLabel.setFont (juce::Font (juce::FontOptions (uiFont (20.0f)).withStyle ("Bold")));
     amountValueLabel.setJustificationType (juce::Justification::centredRight);
-    amountValueLabel.setFont (juce::Font (juce::FontOptions (17.0f)));
+    amountValueLabel.setFont (juce::Font (juce::FontOptions (uiFont (17.0f))));
     amountSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     amountSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     addAndMakeVisible (amountLabel);
@@ -351,9 +381,10 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         slider.setRange (parameterMinimums[i], parameterMaximums[i], parameterSteps[i]);
         slider.setNumDecimalPlacesToDisplay (i == 6 ? 0 : 2);
         parameterLabels[i].setText (parameterNames[i], juce::dontSendNotification);
+        parameterLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
         parameterLabels[i].setJustificationType (juce::Justification::centredLeft);
         valueLabels[i].setJustificationType (juce::Justification::centredRight);
-        valueLabels[i].setFont (juce::Font (juce::FontOptions (12.0f)));
+        valueLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (18.0f))));
         addAndMakeVisible (parameterLabels[i]);
         addAndMakeVisible (valueLabels[i]);
         addAndMakeVisible (slider);
@@ -400,8 +431,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     addAndMakeVisible (graphDisplay);
 
     setResizable (true, true);
-    setResizeLimits (1080, 760, 1800, 1200);
-    setSize (1440, 960);
+    setResizeLimits (ui (1080), ui (760), ui (1800), ui (1200));
+    setSize (ui (1440), ui (960));
 }
 
 PkDistAudioProcessorEditor::~PkDistAudioProcessorEditor()
@@ -418,20 +449,20 @@ void PkDistAudioProcessorEditor::paint (juce::Graphics& graphics)
 {
     graphics.fillAll (juce::Colour (0xff292929));
 
-    auto outerBounds = getLocalBounds().reduced (4).toFloat();
+    auto outerBounds = getLocalBounds().reduced (ui (4)).toFloat();
     graphics.setColour (juce::Colour (0xff2d2f30));
-    graphics.fillRoundedRectangle (outerBounds, 9.0f);
+    graphics.fillRoundedRectangle (outerBounds, ui (9.0f));
     graphics.setColour (juce::Colour (0xff3e4143));
-    graphics.drawRoundedRectangle (outerBounds, 9.0f, 1.0f);
+    graphics.drawRoundedRectangle (outerBounds, ui (9.0f), ui (1.0f));
 
     const auto drawPanel = [&graphics] (juce::Rectangle<int> bounds)
     {
         if (bounds.isEmpty())
             return;
         graphics.setColour (juce::Colour (0xff303234));
-        graphics.fillRoundedRectangle (bounds.toFloat(), 8.0f);
+        graphics.fillRoundedRectangle (bounds.toFloat(), ui (8.0f));
         graphics.setColour (juce::Colour (0xff4a4d50));
-        graphics.drawRoundedRectangle (bounds.toFloat(), 8.0f, 1.0f);
+        graphics.drawRoundedRectangle (bounds.toFloat(), ui (8.0f), ui (1.0f));
     };
 
     drawPanel (amountPanelBounds);
@@ -439,35 +470,35 @@ void PkDistAudioProcessorEditor::paint (juce::Graphics& graphics)
         drawPanel (group.getBounds());
     drawPanel (optionsPanelBounds);
 
-    auto header = getLocalBounds().reduced (28, 8).removeFromTop (62);
-    auto brandArea = header.removeFromLeft (184);
+    auto header = getLocalBounds().reduced (ui (28), ui (8)).removeFromTop (ui (62));
+    auto brandArea = header.removeFromLeft (ui (184));
     graphics.setColour (juce::Colour (0xfff5f5f5));
-    graphics.setFont (juce::Font (juce::FontOptions (42.0f).withStyle ("Bold")));
+    graphics.setFont (juce::Font (juce::FontOptions (uiFont (42.0f)).withStyle ("Bold")));
     graphics.drawText ("pkDist", brandArea, juce::Justification::centredLeft);
 
-    const auto dividerX = header.getX() + 4;
+    const auto dividerX = header.getX() + ui (4);
     graphics.setColour (juce::Colour (0xff777b7e));
-    graphics.drawVerticalLine (dividerX, static_cast<float> (header.getY() + 9),
-                               static_cast<float> (header.getBottom() - 9));
-    header.removeFromLeft (20);
+    graphics.drawVerticalLine (dividerX, static_cast<float> (header.getY() + ui (9)),
+                               static_cast<float> (header.getBottom() - ui (9)));
+    header.removeFromLeft (ui (20));
 
-    auto timestampArea = header.removeFromRight (260);
+    auto timestampArea = header.removeFromRight (ui (260));
     graphics.setColour (juce::Colour (0xffd2d4d6));
-    graphics.setFont (juce::Font (juce::FontOptions (15.0f)));
+    graphics.setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
     graphics.drawText ("Build: " + juce::String (PKDIST_BUILD_TIMESTAMP),
                        timestampArea, juce::Justification::centredRight);
 
     graphics.setColour (juce::Colour (0xfff2f2f2));
-    graphics.setFont (juce::Font (juce::FontOptions (24.0f)));
+    graphics.setFont (juce::Font (juce::FontOptions (uiFont (24.0f))));
     graphics.drawText ("Transfer Curve Distortion", header,
                        juce::Justification::centredLeft);
 }
 
 void PkDistAudioProcessorEditor::resized()
 {
-    constexpr auto gap = 16;
-    auto area = getLocalBounds().reduced (20);
-    area.removeFromTop (62 + 14);
+    const auto gap = ui (16);
+    auto area = getLocalBounds().reduced (ui (20));
+    area.removeFromTop (ui (62 + 14));
 
     const auto graphHeight = juce::roundToInt (static_cast<float> (area.getHeight() - gap) * 0.52f);
     const auto controlsHeight = area.getHeight() - gap - graphHeight;
@@ -480,7 +511,7 @@ void PkDistAudioProcessorEditor::resized()
     controlsArea.removeFromLeft (gap);
     auto rightArea = controlsArea;
 
-    amountPanelBounds = leftArea.removeFromTop (72);
+    amountPanelBounds = leftArea.removeFromTop (ui (72));
     leftArea.removeFromTop (gap);
     const auto polynomialWidth = (leftArea.getWidth() - gap) / 2;
     groups[0].setBounds (leftArea.removeFromLeft (polynomialWidth));
@@ -492,53 +523,49 @@ void PkDistAudioProcessorEditor::resized()
     rightArea.removeFromTop (gap);
     optionsPanelBounds = rightArea;
 
-    auto amountArea = amountPanelBounds.reduced (22, 13);
-    amountLabel.setBounds (amountArea.removeFromLeft (142));
-    amountValueLabel.setBounds (amountArea.removeFromRight (72));
-    amountSlider.setBounds (amountArea.reduced (4, 4));
+    auto amountArea = amountPanelBounds.reduced (ui (22), ui (13));
+    amountLabel.setBounds (amountArea.removeFromLeft (ui (142)));
+    amountValueLabel.setBounds (amountArea.removeFromRight (ui (72)));
+    amountSlider.setBounds (amountArea.reduced (ui (4), ui (4)));
 
     for (size_t i = 0; i < sliders.size(); ++i)
     {
         const auto groupIndex = i < 4 ? 0 : (i < 7 ? 1 : 2);
         const auto firstIndex = groupIndex == 0 ? 0 : (groupIndex == 1 ? 4 : 7);
         const auto itemCount = groupIndex == 0 ? 4 : (groupIndex == 1 ? 3 : 2);
-        auto rows = groups[static_cast<size_t> (groupIndex)].getBounds().reduced (18, 34);
+        auto rows = groups[static_cast<size_t> (groupIndex)].getBounds().reduced (ui (18), ui (34));
         const auto rowHeight = rows.getHeight() / itemCount;
         auto row = rows.withY (rows.getY() + static_cast<int> (i - static_cast<size_t> (firstIndex)) * rowHeight)
                         .withHeight (rowHeight);
 
         const auto labelWidth = juce::roundToInt (static_cast<float> (row.getWidth()) * 0.36f);
-        constexpr auto valueWidth = 68;
-        constexpr auto columnGap = 8;
+        const auto valueWidth = ui (68);
+        const auto columnGap = ui (8);
         parameterLabels[i].setBounds (row.removeFromLeft (labelWidth));
         row.removeFromLeft (columnGap);
         valueLabels[i].setBounds (row.removeFromRight (valueWidth));
         row.removeFromRight (columnGap);
-        sliders[i].setBounds (row.reduced (0, juce::jmax (5, rowHeight / 3)));
+        sliders[i].setBounds (row.reduced (0, juce::jmax (ui (5), rowHeight / 3)));
     }
 
-    auto optionsArea = optionsPanelBounds.reduced (16, 14);
-    constexpr auto switchWidth = 48;
+    auto optionsArea = optionsPanelBounds.reduced (ui (16), ui (14));
+    const auto switchWidth = juce::roundToInt (std::max (32.0f, ui (48.0f)));
     constexpr auto labelSwitchGap = 12;
-    constexpr auto pairGap = 24;
-    const juce::Font toggleFont (juce::FontOptions (15.0f));
+    const juce::Font toggleFont (juce::FontOptions (uiFont (20.0f)));
     const auto normalizeWidth = juce::roundToInt (
         juce::GlyphArrangement::getStringWidth (toggleFont, normalizeToggle.getButtonText())
-        + labelSwitchGap + switchWidth + 4.0f);
+        + labelSwitchGap + switchWidth + ui (4.0f));
     const auto dcWidth = juce::roundToInt (
         juce::GlyphArrangement::getStringWidth (toggleFont, dcToggle.getButtonText())
-        + labelSwitchGap + switchWidth + 4.0f);
-    const auto pairWidth = normalizeWidth + pairGap + dcWidth;
-    auto toggleX = optionsArea.getX() + (optionsArea.getWidth() - pairWidth) / 2;
+        + labelSwitchGap + switchWidth + ui (4.0f));
     const auto toggleY = optionsArea.getY();
-    normalizeToggle.setBounds (toggleX, toggleY, normalizeWidth, 38);
-    toggleX += normalizeWidth + pairGap;
-    dcToggle.setBounds (toggleX, toggleY, dcWidth, 38);
+    normalizeToggle.setBounds (optionsArea.getX(), toggleY, normalizeWidth, ui (38));
+    dcToggle.setBounds (optionsArea.getRight() - dcWidth, toggleY, dcWidth, ui (38));
 
-    auto buttonArea = optionsPanelBounds.reduced (16, 14);
-    auto buttons = buttonArea.removeFromBottom (44);
-    const auto buttonWidth = (buttons.getWidth() - 12) / 2;
+    auto buttonArea = optionsPanelBounds.reduced (ui (16), ui (14));
+    auto buttons = buttonArea.removeFromBottom (ui (44));
+    const auto buttonWidth = (buttons.getWidth() - ui (12)) / 2;
     resetButton.setBounds (buttons.removeFromLeft (buttonWidth));
-    buttons.removeFromLeft (12);
+    buttons.removeFromLeft (ui (12));
     randomizeButton.setBounds (buttons);
 }

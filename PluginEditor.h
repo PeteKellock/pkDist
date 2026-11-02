@@ -10,6 +10,11 @@ class PkDistLookAndFeel final : public juce::LookAndFeel_V4
 public:
     PkDistLookAndFeel();
 
+    juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
+    void drawGroupComponentOutline (juce::Graphics&, int width, int height,
+                                    const juce::String& text, const juce::Justification&,
+                                    juce::GroupComponent&) override;
+
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&,
                                bool shouldDrawButtonAsHighlighted,
                                bool shouldDrawButtonAsDown) override;
