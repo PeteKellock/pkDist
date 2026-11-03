@@ -41,6 +41,8 @@ target_sources(pkDist
     PRIVATE
         PluginEditor.cpp
         PluginProcessor.cpp
+        PkDistDspKernel.cpp
+        SineResponseWorker.cpp
 )
 
 add_executable(pkDist_transfer_curve_tests tests/TransferCurveTests.cpp)
@@ -66,6 +68,18 @@ add_executable(pkDist_audio_safety_tests tests/AudioProcessingSafetyTests.cpp)
 target_compile_features(pkDist_audio_safety_tests PRIVATE cxx_std_17)
 target_link_libraries(pkDist_audio_safety_tests PRIVATE pkDist juce::juce_audio_utils juce::juce_dsp)
 add_test(NAME pkDist_audio_safety_tests COMMAND pkDist_audio_safety_tests)
+
+add_executable(pkDist_audio_reference_tests tests/AudioReferenceTests.cpp)
+target_compile_features(pkDist_audio_reference_tests PRIVATE cxx_std_17)
+target_compile_definitions(pkDist_audio_reference_tests PRIVATE
+    PKDIST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(pkDist_audio_reference_tests PRIVATE pkDist juce::juce_audio_utils juce::juce_dsp)
+add_test(NAME pkDist_audio_reference_tests COMMAND pkDist_audio_reference_tests)
+
+add_executable(pkDist_sine_response_kernel_tests tests/SineResponseKernelTests.cpp)
+target_compile_features(pkDist_sine_response_kernel_tests PRIVATE cxx_std_17)
+target_link_libraries(pkDist_sine_response_kernel_tests PRIVATE pkDist juce::juce_audio_utils juce::juce_dsp)
+add_test(NAME pkDist_sine_response_kernel_tests COMMAND pkDist_sine_response_kernel_tests)
 
 add_custom_command(TARGET pkDist_VST3 POST_BUILD
     COMMAND /usr/bin/codesign --force --sign -

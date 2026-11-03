@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "SineResponseWorker.h"
 
 #include <array>
 #include <functional>
@@ -32,6 +33,7 @@ class TransferCurveDisplay final : public juce::Component,
 {
 public:
     explicit TransferCurveDisplay (PkDistAudioProcessor& processor);
+    ~TransferCurveDisplay() override;
     void paint (juce::Graphics& graphics) override;
     std::function<void()> onTimerTick;
 
@@ -52,8 +54,11 @@ private:
     float lastAmount = 0.0f;
     float lastDcMix = 0.0f;
     double lastSampleRate = 0.0;
+    bool lastOversamplingEnabled = false;
+    uint64_t requestedGeneration = 0;
     bool hasParameters = false;
     bool hasGainParameters = false;
+    SineResponseWorker sineResponseWorker;
 };
 
 class PkDistAudioProcessorEditor final : public juce::AudioProcessorEditor

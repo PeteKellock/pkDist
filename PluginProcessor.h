@@ -1,7 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
-#include <juce_dsp/juce_dsp.h>
+#include "PkDistDspKernel.h"
 #include "TransferCurve.h"
 
 #include <array>
@@ -72,27 +72,11 @@ private:
     bool hasSubmittedSnapshot = false;
     uint64_t lastSubmittedSequence = 0;
 
-    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 13> smoothedCurveParameters;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedAmount;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedNormalizationGain;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedDcMix;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> oversamplingMix;
-
-    juce::dsp::Oversampling<float> oversampler { 2, 2,
-        juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true };
-    juce::AudioBuffer<float> oversampledWetBuffer;
-    std::array<juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None>, 4> alignmentDelays;
-    int fixedLatencySamples = 0;
-    int preparedBlockSize = 1;
+    PkDistDspKernel dspKernel;
     double hostSampleRate = 44100.0;
-    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 13> oversampledCurveSmoothers;
 
     std::atomic<float> dspLoadPercent { 0.0f };
     float smoothedDspLoadPercent = 0.0f;
-
-    std::array<float, 2> previousDcInput {};
-    std::array<float, 2> previousDcOutput {};
-    float dcFilterCoefficient = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PkDistAudioProcessor)
 };

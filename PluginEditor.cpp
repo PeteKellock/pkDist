@@ -193,6 +193,11 @@ TransferCurveDisplay::TransferCurveDisplay (PkDistAudioProcessor& audioProcessor
     startTimerHz (15);
 }
 
+TransferCurveDisplay::~TransferCurveDisplay()
+{
+    stopTimer();
+}
+
 void TransferCurveDisplay::timerCallback()
 {
     if (onTimerTick)
@@ -201,15 +206,27 @@ void TransferCurveDisplay::timerCallback()
     const auto parameters = processor.getTransferCurveParameters();
     const auto amount = processor.parameters.getRawParameterValue ("amount")->load();
     const auto dcMix = processor.parameters.getRawParameterValue ("removeDc")->load();
+    const auto oversamplingEnabled = processor.parameters.getRawParameterValue ("oversampling4x")->load() >= 0.5f;
     const auto sampleRate = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 44100.0;
     if (hasParameters && sameParameters (parameters, lastParameters)
         && sameFloat (amount, lastAmount) && sameFloat (dcMix, lastDcMix)
+        && oversamplingEnabled == lastOversamplingEnabled
         && sameDouble (sampleRate, lastSampleRate))
+    {
+        SineResponseResult result;
+        if (sineResponseWorker.takeLatestResult (result)
+            && result.generation == requestedGeneration)
+        {
+            waveformValues = result.waveform;
+            repaint();
+        }
         return;
+    }
 
     lastParameters = parameters;
     lastAmount = amount;
     lastDcMix = dcMix;
+    lastOversamplingEnabled = oversamplingEnabled;
     lastSampleRate = sampleRate;
     hasParameters = true;
     if (! hasGainParameters || ! sameParameters (parameters, lastGainParameters))
@@ -219,17 +236,6 @@ void TransferCurveDisplay::timerCallback()
         hasGainParameters = true;
     }
     const auto gain = lastCalculatedGain;
-    const auto twoPi = 2.0 * std::acos (-1.0);
-    const auto dcFilterCoefficient = std::exp (-twoPi * 5.0 / sampleRate);
-    auto previousDcInput = 0.0;
-    auto previousDcOutput = 0.0;
-
-    constexpr size_t samplesPerCycle = 256;
-    constexpr double settlingTimeConstants = 10.0;
-    const auto settlingSamples = settlingTimeConstants * sampleRate / (twoPi * 5.0);
-    const auto settlingCycles = static_cast<size_t> (std::ceil (settlingSamples / samplesPerCycle));
-    const auto warmupSamples = settlingCycles * samplesPerCycle;
-    const auto totalSamples = warmupSamples + pointCount - 1;
 
     for (size_t i = 0; i < pointCount; ++i)
     {
@@ -238,21 +244,20 @@ void TransferCurveDisplay::timerCallback()
         curveValues[i] = static_cast<float> (gain * evaluateTransferCurve (x, parameters));
     }
 
-    for (size_t sampleIndex = 0; sampleIndex <= totalSamples; ++sampleIndex)
+    SineResponseRequest request;
+    request.generation = ++requestedGeneration;
+    request.sampleRate = sampleRate;
+    request.curve = parameters;
+    request.amount = amount;
+    request.dcMix = dcMix;
+    request.oversamplingEnabled = oversamplingEnabled;
+    sineResponseWorker.submit (request);
+
+    SineResponseResult result;
+    if (sineResponseWorker.takeLatestResult (result)
+        && result.generation == requestedGeneration)
     {
-        const auto waveInput = std::sin (twoPi * static_cast<double> (sampleIndex)
-                                         / static_cast<double> (samplesPerCycle));
-        const auto dry = waveInput;
-        const auto normalized = gain * evaluateTransferCurve (dry, parameters);
-        const auto blocked = normalized - previousDcInput + dcFilterCoefficient * previousDcOutput;
-        previousDcInput = normalized;
-        previousDcOutput = blocked;
-        const auto processed = normalized + dcMix * (blocked - normalized);
-        if (sampleIndex >= warmupSamples)
-        {
-            const auto displayIndex = sampleIndex - warmupSamples;
-            waveformValues[displayIndex] = static_cast<float> (dry + amount * (processed - dry));
-        }
+        waveformValues = result.waveform;
     }
 
     repaint();

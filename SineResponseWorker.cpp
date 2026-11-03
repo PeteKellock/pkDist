@@ -1,0 +1,134 @@
+#include "SineResponseWorker.h"
+
+#include <cmath>
+
+namespace
+{
+constexpr size_t waveformPointCount = 513;
+constexpr int samplesPerCycle = 256;
+constexpr int renderBlockSize = 256;
+}
+
+SineResponseWorker::SineResponseWorker()
+    : juce::Thread ("pkDist sine response renderer")
+{
+    startThread();
+}
+
+SineResponseWorker::~SineResponseWorker()
+{
+    signalThreadShouldExit();
+    requestAvailable.signal();
+    stopThread (-1);
+}
+
+void SineResponseWorker::submit (const SineResponseRequest& request)
+{
+    {
+        const juce::ScopedLock scopedLock (lock);
+        pendingRequest = request;
+        latestGeneration = request.generation;
+        hasPendingRequest = true;
+    }
+    requestAvailable.signal();
+}
+
+bool SineResponseWorker::takeLatestResult (SineResponseResult& result)
+{
+    const juce::ScopedLock scopedLock (lock);
+    if (! hasCompletedResult)
+        return false;
+
+    result = completedResult;
+    hasCompletedResult = false;
+    return true;
+}
+
+void SineResponseWorker::run()
+{
+    while (! threadShouldExit())
+    {
+        requestAvailable.wait (-1);
+        if (threadShouldExit())
+            break;
+
+        SineResponseRequest request;
+        {
+            const juce::ScopedLock scopedLock (lock);
+            if (! hasPendingRequest)
+                continue;
+            request = pendingRequest;
+            hasPendingRequest = false;
+        }
+
+        auto result = render (request);
+        {
+            const juce::ScopedLock scopedLock (lock);
+            if (! threadShouldExit() && request.generation == latestGeneration)
+            {
+                completedResult = result;
+                hasCompletedResult = true;
+            }
+        }
+    }
+}
+
+SineResponseResult SineResponseWorker::render (const SineResponseRequest& request)
+{
+    SineResponseResult result;
+    result.generation = request.generation;
+
+    auto targets = PkDistDspTargets {};
+    targets.curve = request.curve;
+    targets.amount = request.amount;
+    targets.normalizationGain = request.curve.rmsNormalize
+        ? static_cast<float> (calculateTransferCurveGain (request.curve)) : 1.0f;
+    targets.dcMix = request.dcMix;
+    targets.oversamplingEnabled = request.oversamplingEnabled;
+
+    const auto sampleRate = request.sampleRate > 0.0 ? request.sampleRate : 44100.0;
+    kernel.prepare (sampleRate, renderBlockSize, 2, targets);
+
+    const auto twoPi = 2.0 * std::acos (-1.0);
+    constexpr double settlingTimeConstants = 10.0;
+    const auto settlingSamples = settlingTimeConstants * sampleRate / (twoPi * 5.0);
+    const auto settlingCycles = static_cast<size_t> (
+        std::ceil (settlingSamples / static_cast<double> (samplesPerCycle)));
+    const auto warmupSamples = settlingCycles * static_cast<size_t> (samplesPerCycle);
+    const auto totalSamples = warmupSamples + waveformPointCount;
+
+    juce::AudioBuffer<float> buffer (2, renderBlockSize);
+    auto sampleOffset = size_t { 0 };
+    while (sampleOffset < totalSamples)
+    {
+        const auto chunkSize = juce::jmin (static_cast<size_t> (renderBlockSize),
+                                           totalSamples - sampleOffset);
+        for (size_t i = 0; i < chunkSize; ++i)
+        {
+            const auto inputIndex = sampleOffset + i;
+            const auto waveInput = static_cast<float> (std::sin (
+                twoPi * static_cast<double> (inputIndex) / samplesPerCycle));
+            buffer.setSample (0, static_cast<int> (i), waveInput);
+            buffer.setSample (1, static_cast<int> (i), waveInput);
+        }
+
+        auto activeBuffer = buffer.getArrayOfWritePointers();
+        juce::AudioBuffer<float> block (activeBuffer, 2, static_cast<int> (chunkSize));
+        kernel.process (block, 2, targets);
+
+        for (size_t i = 0; i < chunkSize; ++i)
+        {
+            const auto inputIndex = sampleOffset + i;
+            if (inputIndex >= warmupSamples)
+            {
+                const auto outputIndex = inputIndex - warmupSamples;
+                if (outputIndex < result.waveform.size())
+                    result.waveform[outputIndex] = buffer.getSample (0, static_cast<int> (i));
+            }
+        }
+
+        sampleOffset += chunkSize;
+    }
+
+    return result;
+}
