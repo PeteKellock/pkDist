@@ -195,6 +195,9 @@ TransferCurveDisplay::TransferCurveDisplay (PkDistAudioProcessor& audioProcessor
 
 void TransferCurveDisplay::timerCallback()
 {
+    if (onTimerTick)
+        onTimerTick();
+
     const auto parameters = processor.getTransferCurveParameters();
     const auto amount = processor.parameters.getRawParameterValue ("amount")->load();
     const auto dcMix = processor.parameters.getRawParameterValue ("removeDc")->load();
@@ -423,6 +426,20 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         pluginProcessor.parameters, "rmsNormalize", rmsToggle);
     dcAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         pluginProcessor.parameters, "removeDc", dcToggle);
+    oversamplingToggle.setButtonText ("Oversampling 4×");
+    oversamplingToggle.setTooltip ("Run the transfer curve at four times the host sample rate.");
+    addAndMakeVisible (oversamplingToggle);
+    oversamplingAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        pluginProcessor.parameters, "oversampling4x", oversamplingToggle);
+    dspLoadLabel.setText ("DSP Load: 0.0%", juce::dontSendNotification);
+    dspLoadLabel.setJustificationType (juce::Justification::centredRight);
+    dspLoadLabel.setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
+    addAndMakeVisible (dspLoadLabel);
+    graphDisplay.onTimerTick = [this]
+    {
+        dspLoadLabel.setText ("DSP Load: " + juce::String (pluginProcessor.getDspLoad(), 1) + "%",
+                              juce::dontSendNotification);
+    };
     resetButton.onClick = [this]
     {
         for (size_t i = 0; i < sliders.size(); ++i)
@@ -451,6 +468,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
 
 PkDistAudioProcessorEditor::~PkDistAudioProcessorEditor()
 {
+    graphDisplay.onTimerTick = {};
     setLookAndFeel (nullptr);
 }
 
@@ -580,6 +598,11 @@ void PkDistAudioProcessorEditor::resized()
     const auto toggleY = optionsArea.getY();
     rmsToggle.setBounds (optionsArea.getX(), toggleY, rmsWidth, ui (38));
     dcToggle.setBounds (optionsArea.getRight() - dcWidth, toggleY, dcWidth, ui (38));
+    const auto secondRowY = toggleY + ui (40);
+    oversamplingToggle.setBounds (optionsArea.getX(), secondRowY,
+                                  juce::jmin (optionsArea.getWidth() / 2, ui (250)), ui (38));
+    dspLoadLabel.setBounds (optionsArea.getCentreX(), secondRowY,
+                            optionsArea.getWidth() - optionsArea.getWidth() / 2, ui (38));
 
     auto buttonArea = optionsPanelBounds.reduced (ui (16), ui (14));
     auto buttons = buttonArea.removeFromBottom (ui (44));

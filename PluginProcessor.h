@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
 #include "TransferCurve.h"
 
 #include <array>
@@ -48,6 +49,7 @@ public:
 
     TransferCurveParameters getTransferCurveParameters() const;
     float getNormalizationGain() const noexcept;
+    float getDspLoad() const noexcept { return dspLoadPercent.load (std::memory_order_relaxed); }
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -59,6 +61,7 @@ private:
     std::array<std::atomic<float>*, 13> curveParameters {};
     std::atomic<float>* rmsNormalizeParameter = nullptr;
     std::atomic<float>* removeDcParameter = nullptr;
+    std::atomic<float>* oversamplingParameter = nullptr;
 
     std::array<std::atomic<float>, 13> normalizationMailbox {};
     std::atomic<bool> normalizationMailboxRmsEnabled { false };
@@ -73,6 +76,19 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedAmount;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedNormalizationGain;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedDcMix;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> oversamplingMix;
+
+    juce::dsp::Oversampling<float> oversampler { 2, 2,
+        juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true };
+    juce::AudioBuffer<float> oversampledWetBuffer;
+    std::array<juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None>, 4> alignmentDelays;
+    int fixedLatencySamples = 0;
+    int preparedBlockSize = 1;
+    double hostSampleRate = 44100.0;
+    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 13> oversampledCurveSmoothers;
+
+    std::atomic<float> dspLoadPercent { 0.0f };
+    float smoothedDspLoadPercent = 0.0f;
 
     std::array<float, 2> previousDcInput {};
     std::array<float, 2> previousDcOutput {};

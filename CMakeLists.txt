@@ -55,11 +55,17 @@ target_compile_definitions(pkDist
 target_link_libraries(pkDist
     PRIVATE
         juce::juce_audio_utils
+        juce::juce_dsp
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+
+add_executable(pkDist_audio_safety_tests tests/AudioProcessingSafetyTests.cpp)
+target_compile_features(pkDist_audio_safety_tests PRIVATE cxx_std_17)
+target_link_libraries(pkDist_audio_safety_tests PRIVATE pkDist juce::juce_audio_utils juce::juce_dsp)
+add_test(NAME pkDist_audio_safety_tests COMMAND pkDist_audio_safety_tests)
 
 add_custom_command(TARGET pkDist_VST3 POST_BUILD
     COMMAND /usr/bin/codesign --force --sign -

@@ -3,6 +3,7 @@
 #include "PluginProcessor.h"
 
 #include <array>
+#include <functional>
 #include <memory>
 
 class PkDistLookAndFeel final : public juce::LookAndFeel_V4
@@ -32,6 +33,7 @@ class TransferCurveDisplay final : public juce::Component,
 public:
     explicit TransferCurveDisplay (PkDistAudioProcessor& processor);
     void paint (juce::Graphics& graphics) override;
+    std::function<void()> onTimerTick;
 
 private:
     static constexpr size_t pointCount = 513;
@@ -80,12 +82,15 @@ private:
     std::array<juce::Label, 13> valueLabels;
     juce::ToggleButton rmsToggle;
     juce::ToggleButton dcToggle;
+    juce::ToggleButton oversamplingToggle;
+    juce::Label dspLoadLabel;
     juce::TextButton resetButton { "Reset" };
     juce::TextButton randomizeButton { "Randomize" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 13> sliderAttachments;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> rmsAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> dcAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oversamplingAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PkDistAudioProcessorEditor)
 };
