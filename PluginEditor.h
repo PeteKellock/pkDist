@@ -72,19 +72,20 @@ public:
 
 private:
     void updateAmountValue();
+    void updateReversalControlState();
 
     PkDistAudioProcessor& pluginProcessor;
     PkDistLookAndFeel lookAndFeel;
     TransferCurveDisplay graphDisplay;
-    std::array<juce::GroupComponent, 3> groups;
+    std::array<juce::GroupComponent, 4> groups;
     juce::Rectangle<int> amountPanelBounds;
     juce::Rectangle<int> optionsPanelBounds;
     juce::Slider amountSlider;
     juce::Label amountLabel;
     juce::Label amountValueLabel;
-    std::array<juce::Slider, 13> sliders;
-    std::array<juce::Label, 13> parameterLabels;
-    std::array<juce::Label, 13> valueLabels;
+    std::array<juce::Slider, 15> sliders;
+    std::array<juce::Label, 15> parameterLabels;
+    std::array<juce::Label, 15> valueLabels;
     juce::ToggleButton rmsToggle;
     juce::ToggleButton dcToggle;
     juce::ToggleButton oversamplingToggle;
@@ -92,7 +93,7 @@ private:
     juce::TextButton resetButton { "Reset" };
     juce::TextButton randomizeButton { "Randomize" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;
-    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 13> sliderAttachments;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 15> sliderAttachments;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> rmsAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> dcAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oversamplingAttachment;

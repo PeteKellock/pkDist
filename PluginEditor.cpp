@@ -12,25 +12,26 @@ int ui (int value) { return juce::roundToInt (static_cast<float> (value) * uiSca
 float ui (float value) { return value * uiScale; }
 float uiFont (float value) { return std::max (8.0f, ui (value)); }
 
-constexpr std::array<const char*, 13> parameterIDs
-    { "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "depth", "frequency", "phase",
+constexpr std::array<const char*, 15> parameterIDs
+    { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase",
+      "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal", "expLogMix",
       "clipAmount", "threshold" };
-constexpr std::array<const char*, 13> parameterNames
-    { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order", "6th Order",
-      "7th Order", "8th Order", "Depth", "Frequency", "Phase (deg)", "Clip Amount",
-      "Clip Threshold" };
-constexpr std::array<float, 13> parameterMinimums
-    { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f,
-      0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-constexpr std::array<float, 13> parameterMaximums
-    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
-      1.0f, 10.0f, 180.0f, 1.0f, 1.0f };
-constexpr std::array<float, 13> parameterSteps
-    { 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f,
-      0.01f, 0.05f, 1.0f, 0.01f, 0.01f };
-constexpr std::array<float, 13> parameterDefaults
+constexpr std::array<const char*, 15> parameterNames
+    { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order", "Depth",
+      "Frequency", "Phase (deg)", "Single Curve", "Split Curve", "Upper Half Reversal",
+      "Lower Half Reversal", "Exponential/Log", "Clip Amount", "Clip Threshold" };
+constexpr std::array<float, 15> parameterMinimums
+    { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 0.0f, 0.0f, 0.0f,
+      -20.0f, -20.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+constexpr std::array<float, 15> parameterMaximums
+    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 10.0f, 180.0f,
+      20.0f, 20.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+constexpr std::array<float, 15> parameterSteps
+    { 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.05f, 1.0f,
+      0.05f, 0.05f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f };
+constexpr std::array<float, 15> parameterDefaults
     { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-      0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+      0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 
 bool sameParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -41,11 +42,15 @@ bool sameParameters (const TransferCurveParameters& a, const TransferCurveParame
 
     return sameFloat (a.a1, b.a1) && sameFloat (a.a2, b.a2) && sameFloat (a.a3, b.a3)
         && sameFloat (a.a4, b.a4) && sameFloat (a.a5, b.a5)
-        && sameFloat (a.a6, b.a6) && sameFloat (a.a7, b.a7) && sameFloat (a.a8, b.a8)
         && sameFloat (a.depth, b.depth) && sameFloat (a.frequency, b.frequency)
         && sameFloat (a.phaseDegrees, b.phaseDegrees)
         && sameFloat (a.clippingAmount, b.clippingAmount)
         && sameFloat (a.threshold, b.threshold)
+        && sameFloat (a.singleCurve, b.singleCurve)
+        && sameFloat (a.splitCurve, b.splitCurve)
+        && sameFloat (a.upperHalfReversal, b.upperHalfReversal)
+        && sameFloat (a.lowerHalfReversal, b.lowerHalfReversal)
+        && sameFloat (a.expLogMix, b.expLogMix)
         && a.rmsNormalize == b.rmsNormalize;
 }
 
@@ -377,7 +382,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
 
     groups[0].setText ("Polynomial");
     groups[1].setText ("Sinusoid");
-    groups[2].setText ("Clipping");
+    groups[2].setText ("Exponential/Log");
+    groups[3].setText ("Clipping");
     for (auto& group : groups)
         addAndMakeVisible (group);
 
@@ -402,7 +408,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         slider.setSliderStyle (juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         slider.setRange (parameterMinimums[i], parameterMaximums[i], parameterSteps[i]);
-        slider.setNumDecimalPlacesToDisplay (i == 6 ? 0 : 2);
+        slider.setNumDecimalPlacesToDisplay (i == 7 ? 0 : 2);
         parameterLabels[i].setText (parameterNames[i], juce::dontSendNotification);
         parameterLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
         parameterLabels[i].setJustificationType (juce::Justification::centredLeft);
@@ -416,11 +422,24 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
             pluginProcessor.parameters, parameterIDs[i], slider);
         slider.onValueChange = [this, i]
         {
-            valueLabels[i].setText (juce::String (sliders[i].getValue(), i == 6 ? 1 : 2),
-                                    juce::dontSendNotification);
+            if (i == 12)
+            {
+                const auto logPercent = juce::roundToInt (sliders[i].getValue() * 100.0);
+                valueLabels[i].setText (logPercent == 0 ? "0% Exp"
+                                                        : juce::String (logPercent) + "% Log",
+                                        juce::dontSendNotification);
+            }
+            else
+            {
+                valueLabels[i].setText (juce::String (sliders[i].getValue(), i == 7 ? 0 : 2),
+                                        juce::dontSendNotification);
+            }
+            if (i == 9)
+                updateReversalControlState();
         };
         slider.onValueChange();
     }
+    updateReversalControlState();
 
     rmsToggle.setButtonText ("Normalize (RMS)");
     dcToggle.setButtonText ("Remove DC");
@@ -431,13 +450,13 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         pluginProcessor.parameters, "rmsNormalize", rmsToggle);
     dcAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         pluginProcessor.parameters, "removeDc", dcToggle);
-    oversamplingToggle.setButtonText ("Oversampling 4×");
+    oversamplingToggle.setButtonText ("Oversampling 4x");
     oversamplingToggle.setTooltip ("Run the transfer curve at four times the host sample rate.");
     addAndMakeVisible (oversamplingToggle);
     oversamplingAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         pluginProcessor.parameters, "oversampling4x", oversamplingToggle);
     dspLoadLabel.setText ("DSP Load: 0.0%", juce::dontSendNotification);
-    dspLoadLabel.setJustificationType (juce::Justification::centredRight);
+    dspLoadLabel.setJustificationType (juce::Justification::centredLeft);
     dspLoadLabel.setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
     addAndMakeVisible (dspLoadLabel);
     graphDisplay.onTimerTick = [this]
@@ -467,8 +486,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     addAndMakeVisible (graphDisplay);
 
     setResizable (true, true);
-    setResizeLimits (ui (1080), ui (760), ui (1800), ui (1200));
-    setSize (ui (1440), ui (960));
+    setResizeLimits (ui (1800), ui (1040), ui (2400), ui (1400));
+    setSize (ui (1867), ui (1100));
 }
 
 PkDistAudioProcessorEditor::~PkDistAudioProcessorEditor()
@@ -480,6 +499,20 @@ PkDistAudioProcessorEditor::~PkDistAudioProcessorEditor()
 void PkDistAudioProcessorEditor::updateAmountValue()
 {
     amountValueLabel.setText (juce::String (amountSlider.getValue(), 2), juce::dontSendNotification);
+}
+
+void PkDistAudioProcessorEditor::updateReversalControlState()
+{
+    const auto enabled = sliders[9].getValue() != 0.0;
+    for (const auto index : { size_t { 10 }, size_t { 11 } })
+    {
+        sliders[index].setEnabled (enabled);
+        parameterLabels[index].setEnabled (enabled);
+        valueLabels[index].setEnabled (enabled);
+        sliders[index].setAlpha (enabled ? 1.0f : 0.42f);
+        parameterLabels[index].setAlpha (enabled ? 1.0f : 0.42f);
+        valueLabels[index].setAlpha (enabled ? 1.0f : 0.42f);
+    }
 }
 
 void PkDistAudioProcessorEditor::paint (juce::Graphics& graphics)
@@ -537,55 +570,103 @@ void PkDistAudioProcessorEditor::resized()
     auto area = getLocalBounds().reduced (ui (20));
     area.removeFromTop (ui (62 + 14));
 
-    const auto graphHeight = juce::roundToInt (static_cast<float> (area.getHeight() - gap) * 0.52f);
+    const auto graphHeight = juce::roundToInt (static_cast<float> (area.getHeight() - gap) * 0.43f);
     const auto controlsHeight = area.getHeight() - gap - graphHeight;
     auto controlsArea = area.removeFromTop (controlsHeight);
     area.removeFromTop (gap);
     graphDisplay.setBounds (area);
 
-    const auto leftWidth = juce::roundToInt (static_cast<float> (controlsArea.getWidth() - gap) * 0.67f);
-    auto leftArea = controlsArea.removeFromLeft (leftWidth);
+    amountPanelBounds = controlsArea.removeFromTop (ui (72));
+    controlsArea.removeFromTop (gap);
+    optionsPanelBounds = controlsArea.removeFromBottom (ui (156));
+    controlsArea.removeFromBottom (gap);
+
+    const auto availableGroupWidth = controlsArea.getWidth() - 3 * gap;
+    const auto exponentialLogWidth = ui (550);
+    const auto remainingGroupWidth = availableGroupWidth - exponentialLogWidth;
+    const auto polynomialWidth = juce::roundToInt (static_cast<float> (remainingGroupWidth) * 0.33f);
+    const auto sinusoidWidth = juce::roundToInt (static_cast<float> (remainingGroupWidth) * 0.32f);
+    groups[2].setBounds (controlsArea.removeFromLeft (exponentialLogWidth));
     controlsArea.removeFromLeft (gap);
-    auto rightArea = controlsArea;
-
-    amountPanelBounds = leftArea.removeFromTop (ui (72));
-    leftArea.removeFromTop (gap);
-    const auto polynomialWidth = (leftArea.getWidth() - gap) / 2;
-    groups[0].setBounds (leftArea.removeFromLeft (polynomialWidth));
-    leftArea.removeFromLeft (gap);
-    groups[1].setBounds (leftArea);
-
-    const auto clippingHeight = (rightArea.getHeight() - gap) / 2;
-    groups[2].setBounds (rightArea.removeFromTop (clippingHeight));
-    rightArea.removeFromTop (gap);
-    optionsPanelBounds = rightArea;
+    groups[0].setBounds (controlsArea.removeFromLeft (polynomialWidth));
+    controlsArea.removeFromLeft (gap);
+    groups[1].setBounds (controlsArea.removeFromLeft (sinusoidWidth));
+    controlsArea.removeFromLeft (gap);
+    groups[3].setBounds (controlsArea);
 
     auto amountArea = amountPanelBounds.reduced (ui (22), ui (13));
     amountLabel.setBounds (amountArea.removeFromLeft (ui (142)));
     amountValueLabel.setBounds (amountArea.removeFromRight (ui (72)));
     amountSlider.setBounds (amountArea.reduced (ui (4), ui (4)));
 
+    const auto sectionForSlider = [] (size_t index)
+    {
+        return index < 5 ? size_t { 0 } : (index < 8 ? size_t { 1 }
+             : (index < 13 ? size_t { 2 } : size_t { 3 }));
+    };
+    std::array<int, 4> sectionLabelWidths {};
+    std::array<int, 4> reversalLabelWidths {};
+    std::array<int, 4> sectionValueWidths {};
     for (size_t i = 0; i < sliders.size(); ++i)
     {
-        const auto groupIndex = i < 8 ? 0 : (i < 11 ? 1 : 2);
-        const auto firstIndex = groupIndex == 0 ? 0 : (groupIndex == 1 ? 8 : 11);
-        const auto itemCount = groupIndex == 0 ? 8 : (groupIndex == 1 ? 3 : 2);
-        auto rows = groups[static_cast<size_t> (groupIndex)].getBounds().reduced (ui (18), ui (34));
-        const auto rowHeight = rows.getHeight() / itemCount;
-        auto row = rows.withY (rows.getY() + static_cast<int> (i - static_cast<size_t> (firstIndex)) * rowHeight)
-                        .withHeight (rowHeight);
+        const auto section = sectionForSlider (i);
+        const auto labelTextWidth = juce::GlyphArrangement::getStringWidth (
+            parameterLabels[i].getFont(), parameterLabels[i].getText());
+        const auto labelWidth = juce::roundToInt (labelTextWidth) + ui (8);
+        if (section == 2 && (i == 10 || i == 11))
+            reversalLabelWidths[section] = juce::jmax (reversalLabelWidths[section], labelWidth);
+        else
+            sectionLabelWidths[section] = juce::jmax (sectionLabelWidths[section], labelWidth);
 
-        const auto labelWidth = juce::roundToInt (static_cast<float> (row.getWidth()) * 0.36f);
-        const auto valueWidth = ui (68);
+        const auto precision = i == 7 ? 0 : 2;
+        auto widestValueWidth = std::max (
+            juce::GlyphArrangement::getStringWidth (valueLabels[i].getFont(),
+                juce::String (parameterMinimums[i], precision)),
+            juce::GlyphArrangement::getStringWidth (valueLabels[i].getFont(),
+                juce::String (parameterMaximums[i], precision)));
+        if (i == 12)
+            widestValueWidth = juce::GlyphArrangement::getStringWidth (
+                valueLabels[i].getFont(), "100% Log");
+        widestValueWidth = std::max (widestValueWidth,
+            juce::GlyphArrangement::getStringWidth (valueLabels[i].getFont(), valueLabels[i].getText()));
+        const auto valueWidth = juce::roundToInt (widestValueWidth) + ui (8);
+        sectionValueWidths[section] = juce::jmax (sectionValueWidths[section], valueWidth);
+    }
+
+    for (size_t i = 0; i < sliders.size(); ++i)
+    {
+        const auto groupIndex = sectionForSlider (i);
+        const auto firstIndex = groupIndex == 0 ? 0 : (groupIndex == 1 ? 5 : (groupIndex == 2 ? 8 : 13));
+        const auto itemCount = groupIndex == 0 ? 5 : (groupIndex == 1 ? 3 : (groupIndex == 2 ? 5 : 2));
+        auto rows = groups[groupIndex].getBounds().reduced (ui (18), ui (34));
+        const auto rowHeight = rows.getHeight() / itemCount;
+        auto rowY = rows.getY() + static_cast<int> (i - static_cast<size_t> (firstIndex)) * rowHeight;
+        auto actualRowHeight = rowHeight;
+        if (groupIndex == 1)
+        {
+            actualRowHeight = rows.getHeight() / 4;
+            rowY = rows.getY() + (rows.getHeight() - actualRowHeight * 3) / 2
+                 + static_cast<int> (i - static_cast<size_t> (firstIndex)) * actualRowHeight;
+        }
+        auto row = rows.withY (rowY).withHeight (actualRowHeight);
+
+        const auto isReversal = groupIndex == 2 && (i == 10 || i == 11);
+        const auto labelIndent = isReversal ? ui (22) : 0;
+        const auto labelWidth = isReversal
+            ? reversalLabelWidths[groupIndex] : sectionLabelWidths[groupIndex];
+        const auto valueWidth = sectionValueWidths[groupIndex];
         const auto columnGap = ui (8);
-        parameterLabels[i].setBounds (row.removeFromLeft (labelWidth));
-        row.removeFromLeft (columnGap);
-        valueLabels[i].setBounds (row.removeFromRight (valueWidth));
-        row.removeFromRight (columnGap);
-        const auto verticalInset = groupIndex == 0
-            ? juce::jmax (ui (2), rowHeight / 4)
-            : juce::jmax (ui (5), rowHeight / 3);
-        sliders[i].setBounds (row.reduced (0, verticalInset));
+        const auto labelX = row.getX() + labelIndent;
+        const auto sliderX = labelX + labelWidth + columnGap;
+        const auto valueX = row.getRight() - valueWidth;
+        const auto sliderWidth = juce::jmax (0, valueX - columnGap - sliderX);
+        parameterLabels[i].setBounds (labelX, row.getY(), labelWidth, row.getHeight());
+        valueLabels[i].setBounds (valueX, row.getY(), valueWidth, row.getHeight());
+        const auto verticalInset = groupIndex == 1
+            ? juce::jmax (ui (2), actualRowHeight / 5)
+            : juce::jmax (ui (2), actualRowHeight / 4);
+        sliders[i].setBounds (sliderX, row.getY() + verticalInset, sliderWidth,
+                              juce::jmax (0, row.getHeight() - 2 * verticalInset));
     }
 
     auto optionsArea = optionsPanelBounds.reduced (ui (16), ui (14));
@@ -598,21 +679,25 @@ void PkDistAudioProcessorEditor::resized()
             juce::GlyphArrangement::getStringWidth (toggleFont, toggle.getButtonText())
             + labelSwitchGap + switchWidth + ui (4.0f));
     };
-    const auto rmsWidth = toggleWidth (rmsToggle);
-    const auto dcWidth = toggleWidth (dcToggle);
+    const auto firstColumnWidth = juce::jmax (toggleWidth (rmsToggle), toggleWidth (oversamplingToggle));
+    const auto secondColumnWidth = juce::jmax (
+        toggleWidth (dcToggle), juce::roundToInt (juce::GlyphArrangement::getStringWidth (
+            toggleFont, "DSP Load: 100.0%")) + ui (4));
+    const auto optionsColumnGap = ui (16);
+    const auto buttonColumnWidth = ui (180);
+    const auto buttonGap = ui (16);
+    const auto buttonsX = optionsArea.getX() + firstColumnWidth + optionsColumnGap
+                        + secondColumnWidth + buttonGap;
     const auto toggleY = optionsArea.getY();
-    rmsToggle.setBounds (optionsArea.getX(), toggleY, rmsWidth, ui (38));
-    dcToggle.setBounds (optionsArea.getRight() - dcWidth, toggleY, dcWidth, ui (38));
+    const auto secondColumnX = optionsArea.getX() + firstColumnWidth + optionsColumnGap;
+    rmsToggle.setBounds (optionsArea.getX(), toggleY, firstColumnWidth, ui (38));
+    dcToggle.setBounds (secondColumnX, toggleY, secondColumnWidth, ui (38));
     const auto secondRowY = toggleY + ui (40);
-    oversamplingToggle.setBounds (optionsArea.getX(), secondRowY,
-                                  juce::jmin (optionsArea.getWidth() / 2, ui (250)), ui (38));
-    dspLoadLabel.setBounds (optionsArea.getCentreX(), secondRowY,
-                            optionsArea.getWidth() - optionsArea.getWidth() / 2, ui (38));
+    oversamplingToggle.setBounds (optionsArea.getX(), secondRowY, firstColumnWidth, ui (38));
+    dspLoadLabel.setBounds (secondColumnX, secondRowY, secondColumnWidth, ui (38));
 
-    auto buttonArea = optionsPanelBounds.reduced (ui (16), ui (14));
-    auto buttons = buttonArea.removeFromBottom (ui (44));
-    const auto buttonWidth = (buttons.getWidth() - ui (12)) / 2;
-    resetButton.setBounds (buttons.removeFromLeft (buttonWidth));
-    buttons.removeFromLeft (ui (12));
-    randomizeButton.setBounds (buttons);
+    const auto buttonHeight = (optionsArea.getHeight() - ui (8)) / 2;
+    resetButton.setBounds (buttonsX, optionsArea.getY(), buttonColumnWidth, buttonHeight);
+    randomizeButton.setBounds (buttonsX, optionsArea.getY() + buttonHeight + ui (8),
+                               buttonColumnWidth, buttonHeight);
 }

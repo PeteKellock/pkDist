@@ -1,13 +1,15 @@
 #include "PkDistDspKernel.h"
 
-std::array<float, 13> PkDistDspKernel::getCurveValues (const TransferCurveParameters& p)
+std::array<float, 15> PkDistDspKernel::getCurveValues (const TransferCurveParameters& p)
 {
-    return { static_cast<float> (p.a2), static_cast<float> (p.a3),
+    return { static_cast<float> (p.a1), static_cast<float> (p.a2),
+             static_cast<float> (p.a3),
              static_cast<float> (p.a4), static_cast<float> (p.a5),
              static_cast<float> (p.depth), static_cast<float> (p.frequency),
              static_cast<float> (p.phaseDegrees), static_cast<float> (p.clippingAmount),
-             static_cast<float> (p.threshold), static_cast<float> (p.a1),
-             static_cast<float> (p.a6), static_cast<float> (p.a7), static_cast<float> (p.a8) };
+             static_cast<float> (p.threshold), static_cast<float> (p.singleCurve),
+             static_cast<float> (p.splitCurve), static_cast<float> (p.upperHalfReversal),
+             static_cast<float> (p.lowerHalfReversal), static_cast<float> (p.expLogMix) };
 }
 
 void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maximumChannels,
@@ -92,19 +94,21 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             for (size_t sample = 0; sample < highRateBlock.getNumSamples(); ++sample)
             {
                 TransferCurveParameters highRateParameters;
-                highRateParameters.a2 = oversampledCurveSmoothers[0].getNextValue();
-                highRateParameters.a3 = oversampledCurveSmoothers[1].getNextValue();
-                highRateParameters.a4 = oversampledCurveSmoothers[2].getNextValue();
-                highRateParameters.a5 = oversampledCurveSmoothers[3].getNextValue();
-                highRateParameters.depth = oversampledCurveSmoothers[4].getNextValue();
-                highRateParameters.frequency = oversampledCurveSmoothers[5].getNextValue();
-                highRateParameters.phaseDegrees = oversampledCurveSmoothers[6].getNextValue();
-                highRateParameters.clippingAmount = oversampledCurveSmoothers[7].getNextValue();
-                highRateParameters.threshold = oversampledCurveSmoothers[8].getNextValue();
-                highRateParameters.a1 = oversampledCurveSmoothers[9].getNextValue();
-                highRateParameters.a6 = oversampledCurveSmoothers[10].getNextValue();
-                highRateParameters.a7 = oversampledCurveSmoothers[11].getNextValue();
-                highRateParameters.a8 = oversampledCurveSmoothers[12].getNextValue();
+                highRateParameters.a1 = oversampledCurveSmoothers[0].getNextValue();
+                highRateParameters.a2 = oversampledCurveSmoothers[1].getNextValue();
+                highRateParameters.a3 = oversampledCurveSmoothers[2].getNextValue();
+                highRateParameters.a4 = oversampledCurveSmoothers[3].getNextValue();
+                highRateParameters.a5 = oversampledCurveSmoothers[4].getNextValue();
+                highRateParameters.depth = oversampledCurveSmoothers[5].getNextValue();
+                highRateParameters.frequency = oversampledCurveSmoothers[6].getNextValue();
+                highRateParameters.phaseDegrees = oversampledCurveSmoothers[7].getNextValue();
+                highRateParameters.clippingAmount = oversampledCurveSmoothers[8].getNextValue();
+                highRateParameters.threshold = oversampledCurveSmoothers[9].getNextValue();
+                highRateParameters.singleCurve = oversampledCurveSmoothers[10].getNextValue();
+                highRateParameters.splitCurve = oversampledCurveSmoothers[11].getNextValue();
+                highRateParameters.upperHalfReversal = oversampledCurveSmoothers[12].getNextValue();
+                highRateParameters.lowerHalfReversal = oversampledCurveSmoothers[13].getNextValue();
+                highRateParameters.expLogMix = oversampledCurveSmoothers[14].getNextValue();
                 for (size_t channel = 0; channel < highRateBlock.getNumChannels(); ++channel)
                 {
                     auto* samples = highRateBlock.getChannelPointer (channel);
@@ -128,19 +132,21 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
         for (auto sample = 0; sample < chunkSize; ++sample)
         {
             TransferCurveParameters current;
-            current.a2 = smoothedCurveParameters[0].getNextValue();
-            current.a3 = smoothedCurveParameters[1].getNextValue();
-            current.a4 = smoothedCurveParameters[2].getNextValue();
-            current.a5 = smoothedCurveParameters[3].getNextValue();
-            current.depth = smoothedCurveParameters[4].getNextValue();
-            current.frequency = smoothedCurveParameters[5].getNextValue();
-            current.phaseDegrees = smoothedCurveParameters[6].getNextValue();
-            current.clippingAmount = smoothedCurveParameters[7].getNextValue();
-            current.threshold = smoothedCurveParameters[8].getNextValue();
-            current.a1 = smoothedCurveParameters[9].getNextValue();
-            current.a6 = smoothedCurveParameters[10].getNextValue();
-            current.a7 = smoothedCurveParameters[11].getNextValue();
-            current.a8 = smoothedCurveParameters[12].getNextValue();
+            current.a1 = smoothedCurveParameters[0].getNextValue();
+            current.a2 = smoothedCurveParameters[1].getNextValue();
+            current.a3 = smoothedCurveParameters[2].getNextValue();
+            current.a4 = smoothedCurveParameters[3].getNextValue();
+            current.a5 = smoothedCurveParameters[4].getNextValue();
+            current.depth = smoothedCurveParameters[5].getNextValue();
+            current.frequency = smoothedCurveParameters[6].getNextValue();
+            current.phaseDegrees = smoothedCurveParameters[7].getNextValue();
+            current.clippingAmount = smoothedCurveParameters[8].getNextValue();
+            current.threshold = smoothedCurveParameters[9].getNextValue();
+            current.singleCurve = smoothedCurveParameters[10].getNextValue();
+            current.splitCurve = smoothedCurveParameters[11].getNextValue();
+            current.upperHalfReversal = smoothedCurveParameters[12].getNextValue();
+            current.lowerHalfReversal = smoothedCurveParameters[13].getNextValue();
+            current.expLogMix = smoothedCurveParameters[14].getNextValue();
             const auto amount = smoothedAmount.getNextValue();
             const auto normalizationGain = smoothedNormalizationGain.getNextValue();
             const auto dcMix = smoothedDcMix.getNextValue();

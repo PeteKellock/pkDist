@@ -7,9 +7,10 @@
 
 namespace
 {
-constexpr std::array<const char*, 13> curveParameterIDs
-    { "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount", "threshold",
-      "a1", "a6", "a7", "a8" };
+constexpr std::array<const char*, 15> curveParameterIDs
+    { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount",
+      "threshold", "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal",
+      "expLogMix" };
 
 bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -20,22 +21,28 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
 
     return sameFloat (a.a1, b.a1) && sameFloat (a.a2, b.a2) && sameFloat (a.a3, b.a3)
         && sameFloat (a.a4, b.a4) && sameFloat (a.a5, b.a5)
-        && sameFloat (a.a6, b.a6) && sameFloat (a.a7, b.a7) && sameFloat (a.a8, b.a8)
         && sameFloat (a.depth, b.depth) && sameFloat (a.frequency, b.frequency)
         && sameFloat (a.phaseDegrees, b.phaseDegrees)
         && sameFloat (a.clippingAmount, b.clippingAmount)
         && sameFloat (a.threshold, b.threshold)
+        && sameFloat (a.singleCurve, b.singleCurve)
+        && sameFloat (a.splitCurve, b.splitCurve)
+        && sameFloat (a.upperHalfReversal, b.upperHalfReversal)
+        && sameFloat (a.lowerHalfReversal, b.lowerHalfReversal)
+        && sameFloat (a.expLogMix, b.expLogMix)
         && a.rmsNormalize == b.rmsNormalize;
 }
 
-std::array<float, 13> getCurveValues (const TransferCurveParameters& p)
+std::array<float, 15> getCurveValues (const TransferCurveParameters& p)
 {
-    return { static_cast<float> (p.a2), static_cast<float> (p.a3),
+    return { static_cast<float> (p.a1), static_cast<float> (p.a2),
+             static_cast<float> (p.a3),
              static_cast<float> (p.a4), static_cast<float> (p.a5),
              static_cast<float> (p.depth), static_cast<float> (p.frequency),
              static_cast<float> (p.phaseDegrees), static_cast<float> (p.clippingAmount),
-             static_cast<float> (p.threshold), static_cast<float> (p.a1),
-             static_cast<float> (p.a6), static_cast<float> (p.a7), static_cast<float> (p.a8) };
+             static_cast<float> (p.threshold), static_cast<float> (p.singleCurve),
+             static_cast<float> (p.splitCurve), static_cast<float> (p.upperHalfReversal),
+             static_cast<float> (p.lowerHalfReversal), static_cast<float> (p.expLogMix) };
 }
 
 }
@@ -88,15 +95,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     addFloat ("clipAmount", "Clipping amount C", 0.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("threshold", "Clip threshold R", 0.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("a1", "a1", -1.0f, 1.0f, 0.01f, 1.0f);
+    addFloat ("singleCurve", "Single Curve", -20.0f, 20.0f, 0.05f, 0.0f);
+    addFloat ("splitCurve", "Split Curve", -20.0f, 20.0f, 0.05f, 0.0f);
+    addFloat ("upperHalfReversal", "Upper Half Reversal", 0.0f, 1.0f, 0.01f, 0.0f);
+    addFloat ("lowerHalfReversal", "Lower Half Reversal", 0.0f, 1.0f, 0.01f, 0.0f);
+    addFloat ("expLogMix", "Exponential/Log", 0.0f, 1.0f, 0.01f, 0.0f);
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "rmsNormalize", 1 }, "Normalize (RMS)", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "removeDc", 1 }, "Remove DC Offset", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "oversampling4x", 1 }, "Oversampling 4×", false));
-    addFloat ("a6", "a6", -1.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("a7", "a7", -1.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("a8", "a8", -1.0f, 1.0f, 0.01f, 0.0f);
     return layout;
 }
 
@@ -182,19 +191,21 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
 {
     TransferCurveParameters p;
-    p.a2 = curveParameters[0]->load (std::memory_order_relaxed);
-    p.a3 = curveParameters[1]->load (std::memory_order_relaxed);
-    p.a4 = curveParameters[2]->load (std::memory_order_relaxed);
-    p.a5 = curveParameters[3]->load (std::memory_order_relaxed);
-    p.depth = curveParameters[4]->load (std::memory_order_relaxed);
-    p.frequency = curveParameters[5]->load (std::memory_order_relaxed);
-    p.phaseDegrees = curveParameters[6]->load (std::memory_order_relaxed);
-    p.clippingAmount = curveParameters[7]->load (std::memory_order_relaxed);
-    p.threshold = curveParameters[8]->load (std::memory_order_relaxed);
-    p.a1 = curveParameters[9]->load (std::memory_order_relaxed);
-    p.a6 = curveParameters[10]->load (std::memory_order_relaxed);
-    p.a7 = curveParameters[11]->load (std::memory_order_relaxed);
-    p.a8 = curveParameters[12]->load (std::memory_order_relaxed);
+    p.a1 = curveParameters[0]->load (std::memory_order_relaxed);
+    p.a2 = curveParameters[1]->load (std::memory_order_relaxed);
+    p.a3 = curveParameters[2]->load (std::memory_order_relaxed);
+    p.a4 = curveParameters[3]->load (std::memory_order_relaxed);
+    p.a5 = curveParameters[4]->load (std::memory_order_relaxed);
+    p.depth = curveParameters[5]->load (std::memory_order_relaxed);
+    p.frequency = curveParameters[6]->load (std::memory_order_relaxed);
+    p.phaseDegrees = curveParameters[7]->load (std::memory_order_relaxed);
+    p.clippingAmount = curveParameters[8]->load (std::memory_order_relaxed);
+    p.threshold = curveParameters[9]->load (std::memory_order_relaxed);
+    p.singleCurve = curveParameters[10]->load (std::memory_order_relaxed);
+    p.splitCurve = curveParameters[11]->load (std::memory_order_relaxed);
+    p.upperHalfReversal = curveParameters[12]->load (std::memory_order_relaxed);
+    p.lowerHalfReversal = curveParameters[13]->load (std::memory_order_relaxed);
+    p.expLogMix = curveParameters[14]->load (std::memory_order_relaxed);
     p.rmsNormalize = rmsNormalizeParameter->load (std::memory_order_relaxed) >= 0.5f;
     return p;
 }
@@ -225,7 +236,7 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     if (before == 0 || (before & 1u) != 0)
         return false;
 
-    std::array<float, 13> values {};
+    std::array<float, 15> values {};
     for (size_t i = 0; i < values.size(); ++i)
         values[i] = normalizationMailbox[i].load (std::memory_order_seq_cst);
     const auto rmsEnabled = normalizationMailboxRmsEnabled.load (std::memory_order_seq_cst);
@@ -233,19 +244,21 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     if (before != after || (after & 1u) != 0)
         return false;
 
-    p.a2 = values[0];
-    p.a3 = values[1];
-    p.a4 = values[2];
-    p.a5 = values[3];
-    p.depth = values[4];
-    p.frequency = values[5];
-    p.phaseDegrees = values[6];
-    p.clippingAmount = values[7];
-    p.threshold = values[8];
-    p.a1 = values[9];
-    p.a6 = values[10];
-    p.a7 = values[11];
-    p.a8 = values[12];
+    p.a1 = values[0];
+    p.a2 = values[1];
+    p.a3 = values[2];
+    p.a4 = values[3];
+    p.a5 = values[4];
+    p.depth = values[5];
+    p.frequency = values[6];
+    p.phaseDegrees = values[7];
+    p.clippingAmount = values[8];
+    p.threshold = values[9];
+    p.singleCurve = values[10];
+    p.splitCurve = values[11];
+    p.upperHalfReversal = values[12];
+    p.lowerHalfReversal = values[13];
+    p.expLogMix = values[14];
     p.rmsNormalize = rmsEnabled;
     sequence = after;
     return true;

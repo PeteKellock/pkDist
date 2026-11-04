@@ -32,10 +32,10 @@ public:
     }
 
 private:
-    static std::array<float, 13> getCurveValues (const TransferCurveParameters& parameters);
+    static std::array<float, 15> getCurveValues (const TransferCurveParameters& parameters);
 
-    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 13> smoothedCurveParameters;
-    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 13> oversampledCurveSmoothers;
+    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 15> smoothedCurveParameters;
+    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 15> oversampledCurveSmoothers;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedAmount;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedNormalizationGain;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedDcMix;

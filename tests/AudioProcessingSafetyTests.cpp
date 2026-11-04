@@ -1,5 +1,6 @@
 #include "../PluginProcessor.h"
 
+#include <array>
 #include <cmath>
 #include <iostream>
 
@@ -31,6 +32,22 @@ bool processOversizedBlock (PkDistAudioProcessor& processor, bool enableOversamp
 int main()
 {
     PkDistAudioProcessor processor;
+    constexpr std::array<const char*, 5> newParameterIDs
+        { "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal", "expLogMix" };
+    for (const auto* parameterID : newParameterIDs)
+        if (processor.parameters.getParameter (parameterID) == nullptr)
+        {
+            std::cerr << "Missing Exponential/Log parameter: " << parameterID << '\n';
+            return 2;
+        }
+    for (const auto* removedParameterID : { "a6", "a7", "a8" })
+        if (processor.parameters.getParameter (removedParameterID) != nullptr)
+        {
+            std::cerr << "Removed polynomial parameter is still registered: "
+                      << removedParameterID << '\n';
+            return 3;
+        }
+
     processor.prepareToPlay (48000.0, 64);
 
     if (! processOversizedBlock (processor, false)
