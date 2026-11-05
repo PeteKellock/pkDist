@@ -39,6 +39,81 @@ int main()
         if (! near (evaluateTransferCurve (x, identity), x, 1.0e-12))
             return 1;
 
+    auto linearTwo = identity;
+    linearTwo.linearPosition = 0.25;
+    linearTwo.linearDeviation = 0.6;
+    const auto positiveKnee = linearKneeHeight (0.25, 0.6);
+    if (! near (evaluateLinearCurve (-1.0, linearTwo), -1.0, 0.0)
+        || ! near (evaluateLinearCurve (0.25, linearTwo), positiveKnee, 1.0e-12)
+        || ! near (evaluateLinearCurve (0.625, linearTwo),
+                   positiveKnee + (0.625 - 0.25) * (1.0 - positiveKnee) / 0.75, 1.0e-12)
+        || ! near (evaluateLinearCurve (1.0, linearTwo), 1.0, 0.0))
+        return 30;
+
+    linearTwo.linearDeviation = -0.6;
+    const auto negativeKnee = linearKneeHeight (0.25, -0.6);
+    if (! near (evaluateLinearCurve (-0.5, linearTwo),
+                -1.0 + 0.5 * (negativeKnee + 1.0) / 1.25, 1.0e-12)
+        || ! near (evaluateLinearCurve (0.25, linearTwo), negativeKnee, 1.0e-12))
+        return 31;
+
+    linearTwo.linearPosition = -1.0;
+    linearTwo.linearDeviation = 0.5;
+    const auto leftEndpointKnee = linearKneeHeight (-1.0, 0.5);
+    if (! near (evaluateLinearCurve (-1.0, linearTwo), leftEndpointKnee, 0.0)
+        || ! near (evaluateLinearCurve (0.0, linearTwo), (leftEndpointKnee + 1.0) * 0.5, 1.0e-12)
+        || ! near (evaluateLinearCurve (-1.001, linearTwo), -1.001, 0.0))
+        return 32;
+
+    linearTwo.linearPosition = 1.0;
+    linearTwo.linearDeviation = -0.5;
+    const auto rightEndpointKnee = linearKneeHeight (1.0, -0.5);
+    if (! near (evaluateLinearCurve (1.0, linearTwo), rightEndpointKnee, 0.0)
+        || ! near (evaluateLinearCurve (0.0, linearTwo),
+                   -1.0 + (rightEndpointKnee + 1.0) * 0.5, 1.0e-12)
+        || ! near (evaluateLinearCurve (1.001, linearTwo), 1.001, 0.0))
+        return 33;
+
+    linearTwo.linearDeviation = 0.0;
+    for (const auto x : { -1.0, -0.37, 0.0, 0.82, 1.0 })
+        if (evaluateLinearCurve (x, linearTwo) != x)
+            return 34;
+
+    auto linearRandom = identity;
+    linearRandom.linearMode = LinearCurveMode::random;
+    linearRandom.linearSegments = 4;
+    linearRandom.linearMaxDeviation = 0.4;
+    linearRandom.linearRandomFractions = { 0.5, -1.0, 0.25, 0.8, -0.6, 1.0, -0.9 };
+    const auto randomX1 = -0.5;
+    const auto randomY1 = linearKneeHeight (randomX1, 0.2);
+    const auto randomX2 = 0.0;
+    const auto randomY2 = linearKneeHeight (randomX2, -0.4);
+    const auto randomAtQuarter = interpolateLinearSegment (0.25, randomX2, randomY2,
+                                                            0.5, linearKneeHeight (0.5, 0.1));
+    if (! near (evaluateLinearCurve (-0.5, linearRandom), randomY1, 1.0e-12)
+        || ! near (evaluateLinearCurve (0.0, linearRandom), randomY2, 1.0e-12)
+        || ! near (evaluateLinearCurve (0.25, linearRandom), randomAtQuarter, 1.0e-12))
+        return 35;
+
+    const auto quarterWithLargerMax = [&linearRandom]
+    {
+        auto p = linearRandom;
+        p.linearMaxDeviation = 0.8;
+        return evaluateLinearCurve (0.25, p);
+    }();
+    if (near (quarterWithLargerMax, randomAtQuarter, 1.0e-8))
+        return 36;
+
+    linearRandom.linearSegments = 8;
+    const auto eightSegmentsAtZero = evaluateLinearCurve (0.0, linearRandom);
+    const auto expectedAtZero = linearKneeHeight (0.0, 0.8 * 0.4);
+    if (! near (eightSegmentsAtZero, expectedAtZero, 1.0e-12))
+        return 37;
+    linearRandom.linearMaxDeviation = 0.0;
+    for (const auto x : { -1.0, -0.37, 0.0, 0.82, 1.0 })
+        if (evaluateLinearCurve (x, linearRandom) != x)
+            return 38;
+
     for (const auto order : { 1, 2, 3, 4, 5 })
     {
         auto singleTerm = identity;
@@ -62,6 +137,58 @@ int main()
         if (! near (evaluateTransferCurve (x, exponentialLog), expected, 2.0e-14))
             return 20;
     }
+
+    auto linearThenExpLog = exponentialLog;
+    linearThenExpLog.linearPosition = 0.2;
+    linearThenExpLog.linearDeviation = 0.5;
+    const auto serialInput = 0.5;
+    const auto linearOutput = evaluateLinearCurve (serialInput, linearThenExpLog);
+    auto linearOnly = identity;
+    linearOnly.linearPosition = linearThenExpLog.linearPosition;
+    linearOnly.linearDeviation = linearThenExpLog.linearDeviation;
+    if (! near (evaluateTransferCurve (serialInput, linearOnly), linearOutput, 1.0e-12))
+        return 39;
+    const auto expectedLinearThenSingle = expectedSingle (
+        linearOutput, linearThenExpLog.singleCurve, linearThenExpLog.expLogMix);
+    if (! near (evaluateTransferCurve (serialInput, linearThenExpLog),
+                expectedLinearThenSingle, 2.0e-14)
+        || near (expectedLinearThenSingle,
+                 expectedSingle (serialInput, linearThenExpLog.singleCurve,
+                                 linearThenExpLog.expLogMix), 1.0e-6))
+        return 40;
+
+    auto linearThenSplit = identity;
+    linearThenSplit.linearPosition = 0.2;
+    linearThenSplit.linearDeviation = 0.5;
+    linearThenSplit.splitCurve = -9.25;
+    linearThenSplit.upperHalfReversal = 0.23;
+    linearThenSplit.lowerHalfReversal = 0.78;
+    linearThenSplit.expLogMix = 0.64;
+    const auto expectedLinearThenSplit = expectedSplit (
+        linearOutput, linearThenSplit.splitCurve, linearThenSplit.upperHalfReversal,
+        linearThenSplit.lowerHalfReversal, linearThenSplit.expLogMix);
+    if (! near (evaluateTransferCurve (serialInput, linearThenSplit),
+                expectedLinearThenSplit, 2.0e-14)
+        || near (expectedLinearThenSplit,
+                 expectedSplit (serialInput, linearThenSplit.splitCurve,
+                                linearThenSplit.upperHalfReversal,
+                                linearThenSplit.lowerHalfReversal,
+                                linearThenSplit.expLogMix), 1.0e-6))
+        return 41;
+
+    auto identityThenSingle = exponentialLog;
+    identityThenSingle.linearDeviation = 0.0;
+    auto identityThenSplit = linearThenSplit;
+    identityThenSplit.linearDeviation = 0.0;
+    if (! near (evaluateTransferCurve (serialInput, identityThenSingle),
+                expectedSingle (serialInput, identityThenSingle.singleCurve,
+                                identityThenSingle.expLogMix), 2.0e-14)
+        || ! near (evaluateTransferCurve (serialInput, identityThenSplit),
+                   expectedSplit (serialInput, identityThenSplit.splitCurve,
+                                  identityThenSplit.upperHalfReversal,
+                                  identityThenSplit.lowerHalfReversal,
+                                  identityThenSplit.expLogMix), 2.0e-14))
+        return 42;
 
     auto split = identity;
     split.splitCurve = -9.25;

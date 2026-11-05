@@ -109,6 +109,12 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 highRateParameters.upperHalfReversal = oversampledCurveSmoothers[12].getNextValue();
                 highRateParameters.lowerHalfReversal = oversampledCurveSmoothers[13].getNextValue();
                 highRateParameters.expLogMix = oversampledCurveSmoothers[14].getNextValue();
+                highRateParameters.linearMode = targets.curve.linearMode;
+                highRateParameters.linearPosition = targets.curve.linearPosition;
+                highRateParameters.linearDeviation = targets.curve.linearDeviation;
+                highRateParameters.linearSegments = targets.curve.linearSegments;
+                highRateParameters.linearMaxDeviation = targets.curve.linearMaxDeviation;
+                highRateParameters.linearRandomFractions = targets.curve.linearRandomFractions;
                 for (size_t channel = 0; channel < highRateBlock.getNumChannels(); ++channel)
                 {
                     auto* samples = highRateBlock.getChannelPointer (channel);
@@ -147,6 +153,12 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             current.upperHalfReversal = smoothedCurveParameters[12].getNextValue();
             current.lowerHalfReversal = smoothedCurveParameters[13].getNextValue();
             current.expLogMix = smoothedCurveParameters[14].getNextValue();
+            current.linearMode = targets.curve.linearMode;
+            current.linearPosition = targets.curve.linearPosition;
+            current.linearDeviation = targets.curve.linearDeviation;
+            current.linearSegments = targets.curve.linearSegments;
+            current.linearMaxDeviation = targets.curve.linearMaxDeviation;
+            current.linearRandomFractions = targets.curve.linearRandomFractions;
             const auto amount = smoothedAmount.getNextValue();
             const auto normalizationGain = smoothedNormalizationGain.getNextValue();
             const auto dcMix = smoothedDcMix.getNextValue();

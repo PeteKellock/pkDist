@@ -11,6 +11,8 @@ constexpr std::array<const char*, 15> curveParameterIDs
     { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount",
       "threshold", "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal",
       "expLogMix" };
+constexpr std::array<const char*, 4> linearParameterIDs
+    { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
 
 bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -30,19 +32,30 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
         && sameFloat (a.upperHalfReversal, b.upperHalfReversal)
         && sameFloat (a.lowerHalfReversal, b.lowerHalfReversal)
         && sameFloat (a.expLogMix, b.expLogMix)
+        && a.linearMode == b.linearMode
+        && sameFloat (a.linearPosition, b.linearPosition)
+        && sameFloat (a.linearDeviation, b.linearDeviation)
+        && a.linearSegments == b.linearSegments
+        && sameFloat (a.linearMaxDeviation, b.linearMaxDeviation)
+        && a.linearRandomFractions == b.linearRandomFractions
         && a.rmsNormalize == b.rmsNormalize;
 }
 
-std::array<float, 15> getCurveValues (const TransferCurveParameters& p)
+std::array<float, 26> getCurveValues (const TransferCurveParameters& p)
 {
-    return { static_cast<float> (p.a1), static_cast<float> (p.a2),
+    std::array<float, 26> values { static_cast<float> (p.a1), static_cast<float> (p.a2),
              static_cast<float> (p.a3),
              static_cast<float> (p.a4), static_cast<float> (p.a5),
              static_cast<float> (p.depth), static_cast<float> (p.frequency),
              static_cast<float> (p.phaseDegrees), static_cast<float> (p.clippingAmount),
              static_cast<float> (p.threshold), static_cast<float> (p.singleCurve),
              static_cast<float> (p.splitCurve), static_cast<float> (p.upperHalfReversal),
-             static_cast<float> (p.lowerHalfReversal), static_cast<float> (p.expLogMix) };
+             static_cast<float> (p.lowerHalfReversal), static_cast<float> (p.expLogMix),
+             static_cast<float> (p.linearPosition), static_cast<float> (p.linearDeviation),
+             static_cast<float> (p.linearSegments), static_cast<float> (p.linearMaxDeviation) };
+    for (size_t i = 0; i < p.linearRandomFractions.size(); ++i)
+        values[19 + i] = static_cast<float> (p.linearRandomFractions[i]);
+    return values;
 }
 
 }
@@ -62,11 +75,21 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     for (size_t i = 0; i < curveParameterIDs.size(); ++i)
         curveParameters[i] = parameters.getRawParameterValue (curveParameterIDs[i]);
 
+    for (size_t i = 0; i < linearParameterIDs.size(); ++i)
+    {
+        linearParameters[i] = parameters.getRawParameterValue (linearParameterIDs[i]);
+        parameters.addParameterListener (linearParameterIDs[i], this);
+    }
+    for (auto& fraction : randomFractions)
+        fraction.store (2.0f * randomGenerator.nextFloat() - 1.0f, std::memory_order_relaxed);
+
     startThread();
 }
 
 PkDistAudioProcessor::~PkDistAudioProcessor()
 {
+    for (const auto* parameterID : linearParameterIDs)
+        parameters.removeParameterListener (parameterID, this);
     stopThread (-1);
 }
 
@@ -100,6 +123,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     addFloat ("upperHalfReversal", "Upper Half Reversal", 0.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("lowerHalfReversal", "Lower Half Reversal", 0.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("expLogMix", "Exponential/Log", 0.0f, 1.0f, 0.01f, 0.0f);
+    addFloat ("linearPosition", "Position", -1.0f, 1.0f, 0.001f, 0.0f);
+    addFloat ("linearDeviation", "Deviation", -1.0f, 1.0f, 0.001f, 0.0f);
+    addFloat ("linearSegments", "# of Segments", 3.0f, 8.0f, 1.0f, 3.0f);
+    addFloat ("linearMaxDeviation", "Max Deviation", 0.0f, 1.0f, 0.001f, 0.0f);
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "rmsNormalize", 1 }, "Normalize (RMS)", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (
@@ -206,8 +233,121 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
     p.upperHalfReversal = curveParameters[12]->load (std::memory_order_relaxed);
     p.lowerHalfReversal = curveParameters[13]->load (std::memory_order_relaxed);
     p.expLogMix = curveParameters[14]->load (std::memory_order_relaxed);
+    p.linearMode = linearRandomMode.load (std::memory_order_acquire)
+        ? LinearCurveMode::random : LinearCurveMode::twoSegment;
+    p.linearPosition = linearParameters[0]->load (std::memory_order_relaxed);
+    p.linearDeviation = linearParameters[1]->load (std::memory_order_relaxed);
+    p.linearSegments = juce::roundToInt (linearParameters[2]->load (std::memory_order_relaxed));
+    p.linearMaxDeviation = linearParameters[3]->load (std::memory_order_relaxed);
+    std::array<float, 7> fractions {};
+    readRandomFractions (fractions);
+    for (size_t i = 0; i < fractions.size(); ++i)
+        p.linearRandomFractions[i] = fractions[i];
     p.rmsNormalize = rmsNormalizeParameter->load (std::memory_order_relaxed) >= 0.5f;
     return p;
+}
+
+void PkDistAudioProcessor::setLinearCurveMode (LinearCurveMode mode) noexcept
+{
+    const auto random = mode == LinearCurveMode::random;
+    linearRandomMode.store (random, std::memory_order_release);
+    if (! random)
+    {
+        const auto request = randomRequestSequence.fetch_add (1, std::memory_order_acq_rel) + 1;
+        randomRequestHandledSequence.store (request, std::memory_order_release);
+    }
+    else
+    {
+        randomRequestSequence.fetch_add (1, std::memory_order_acq_rel);
+    }
+}
+
+void PkDistAudioProcessor::resetLinearRandomFractions() noexcept
+{
+    publishRandomFractions ({});
+}
+
+void PkDistAudioProcessor::parameterChanged (const juce::String& parameterID, float newValue)
+{
+    juce::ignoreUnused (newValue);
+    if (restoringState.load (std::memory_order_acquire))
+        return;
+
+    if (parameterID == "linearPosition" || parameterID == "linearDeviation")
+    {
+        setLinearCurveMode (LinearCurveMode::twoSegment);
+        return;
+    }
+
+    if (parameterID == "linearSegments" || parameterID == "linearMaxDeviation")
+    {
+        linearRandomMode.store (true, std::memory_order_release);
+        randomRequestSequence.fetch_add (1, std::memory_order_acq_rel);
+    }
+}
+
+void PkDistAudioProcessor::publishRandomFractions (const std::array<float, 7>& fractions) noexcept
+{
+    auto sequence = randomFractionsSequence.load (std::memory_order_relaxed);
+    for (;;)
+    {
+        if ((sequence & 1u) != 0)
+        {
+            sequence = randomFractionsSequence.load (std::memory_order_acquire);
+            continue;
+        }
+        if (randomFractionsSequence.compare_exchange_weak (
+                sequence, sequence + 1, std::memory_order_acquire, std::memory_order_relaxed))
+            break;
+    }
+
+    for (size_t i = 0; i < fractions.size(); ++i)
+        randomFractions[i].store (fractions[i], std::memory_order_relaxed);
+    randomFractionsSequence.store (sequence + 2, std::memory_order_release);
+}
+
+bool PkDistAudioProcessor::readRandomFractions (std::array<float, 7>& fractions) const noexcept
+{
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        const auto before = randomFractionsSequence.load (std::memory_order_acquire);
+        if ((before & 1u) != 0)
+            continue;
+        for (size_t i = 0; i < fractions.size(); ++i)
+            fractions[i] = randomFractions[i].load (std::memory_order_relaxed);
+        const auto after = randomFractionsSequence.load (std::memory_order_acquire);
+        if (before == after)
+            return true;
+    }
+
+    fractions.fill (0.0f);
+    return false;
+}
+
+bool PkDistAudioProcessor::publishGeneratedRandomFractions (
+    const std::array<float, 7>& fractions, uint64_t request) noexcept
+{
+    auto sequence = randomFractionsSequence.load (std::memory_order_relaxed);
+    for (;;)
+    {
+        if ((sequence & 1u) != 0)
+        {
+            sequence = randomFractionsSequence.load (std::memory_order_acquire);
+            continue;
+        }
+        if (randomFractionsSequence.compare_exchange_weak (
+                sequence, sequence + 1, std::memory_order_acquire, std::memory_order_relaxed))
+            break;
+    }
+
+    const auto requestIsCurrent = linearRandomMode.load (std::memory_order_acquire)
+        && randomRequestSequence.load (std::memory_order_acquire) == request;
+    if (requestIsCurrent)
+        for (size_t i = 0; i < fractions.size(); ++i)
+            randomFractions[i].store (fractions[i], std::memory_order_relaxed);
+
+    randomFractionsSequence.store (sequence + 2, std::memory_order_release);
+    return requestIsCurrent;
 }
 
 float PkDistAudioProcessor::getNormalizationGain() const noexcept
@@ -224,6 +364,8 @@ void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurvePara
     for (size_t i = 0; i < values.size(); ++i)
         normalizationMailbox[i].store (values[i], std::memory_order_seq_cst);
     normalizationMailboxRmsEnabled.store (p.rmsNormalize, std::memory_order_seq_cst);
+    normalizationMailboxLinearRandomMode.store (
+        p.linearMode == LinearCurveMode::random, std::memory_order_seq_cst);
     const auto evenSequence = oddSequence + 1;
     lastSubmittedSequence = evenSequence;
     mailboxSequence.store (evenSequence, std::memory_order_seq_cst);
@@ -236,10 +378,11 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     if (before == 0 || (before & 1u) != 0)
         return false;
 
-    std::array<float, 15> values {};
+    std::array<float, 26> values {};
     for (size_t i = 0; i < values.size(); ++i)
         values[i] = normalizationMailbox[i].load (std::memory_order_seq_cst);
     const auto rmsEnabled = normalizationMailboxRmsEnabled.load (std::memory_order_seq_cst);
+    const auto randomMode = normalizationMailboxLinearRandomMode.load (std::memory_order_seq_cst);
     const auto after = mailboxSequence.load (std::memory_order_seq_cst);
     if (before != after || (after & 1u) != 0)
         return false;
@@ -259,6 +402,13 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     p.upperHalfReversal = values[12];
     p.lowerHalfReversal = values[13];
     p.expLogMix = values[14];
+    p.linearPosition = values[15];
+    p.linearDeviation = values[16];
+    p.linearSegments = juce::roundToInt (values[17]);
+    p.linearMaxDeviation = values[18];
+    for (size_t i = 0; i < p.linearRandomFractions.size(); ++i)
+        p.linearRandomFractions[i] = values[19 + i];
+    p.linearMode = randomMode ? LinearCurveMode::random : LinearCurveMode::twoSegment;
     p.rmsNormalize = rmsEnabled;
     sequence = after;
     return true;
@@ -267,10 +417,37 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
 void PkDistAudioProcessor::run()
 {
     auto lastCalculatedSequence = uint64_t { 0 };
+    auto nextRandomGeneration = std::chrono::steady_clock::time_point::min();
 
     while (! threadShouldExit())
     {
         wait (5);
+
+        const auto randomRequest = randomRequestSequence.load (std::memory_order_acquire);
+        if (randomRequest != randomRequestHandledSequence.load (std::memory_order_acquire))
+        {
+            if (! linearRandomMode.load (std::memory_order_acquire))
+            {
+                randomRequestHandledSequence.store (randomRequest, std::memory_order_release);
+            }
+            else if (std::chrono::steady_clock::now() >= nextRandomGeneration)
+            {
+                std::array<float, 7> fractions {};
+                for (auto& fraction : fractions)
+                    fraction = 2.0f * randomGenerator.nextFloat() - 1.0f;
+
+                nextRandomGeneration = std::chrono::steady_clock::now()
+                                    + std::chrono::milliseconds (100);
+                if (! threadShouldExit()
+                    && linearRandomMode.load (std::memory_order_acquire)
+                    && randomRequestSequence.load (std::memory_order_acquire) == randomRequest)
+                {
+                    if (publishGeneratedRandomFractions (fractions, randomRequest))
+                        randomRequestHandledSequence.store (randomRequest, std::memory_order_release);
+                }
+            }
+        }
+
         TransferCurveParameters snapshot;
         uint64_t sequence = 0;
         if (! readNormalizationSnapshot (snapshot, sequence) || sequence == lastCalculatedSequence)
@@ -349,7 +526,18 @@ void PkDistAudioProcessor::changeProgramName (int index, const juce::String& new
 
 void PkDistAudioProcessor::getStateInformation (juce::MemoryBlock& destination)
 {
-    const auto state = parameters.copyState();
+    auto state = parameters.copyState();
+    const auto fractions = [&]
+    {
+        std::array<float, 7> snapshot {};
+        readRandomFractions (snapshot);
+        return snapshot;
+    }();
+    state.setProperty ("linearStateVersion", 1, nullptr);
+    state.setProperty ("linearRandomMode", linearRandomMode.load (std::memory_order_acquire), nullptr);
+    for (size_t i = 0; i < fractions.size(); ++i)
+        state.setProperty ("linearRandomFraction" + juce::String (static_cast<int> (i)),
+                           fractions[i], nullptr);
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destination);
 }
@@ -358,7 +546,23 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
 {
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
     if (xml != nullptr && xml->hasTagName (parameters.state.getType()))
-        parameters.replaceState (juce::ValueTree::fromXml (*xml));
+    {
+        const auto restoredState = juce::ValueTree::fromXml (*xml);
+        const auto restoreRandomMode = static_cast<bool> (
+            restoredState.getProperty ("linearRandomMode", false));
+        std::array<float, 7> restoredFractions {};
+        for (size_t i = 0; i < restoredFractions.size(); ++i)
+            restoredFractions[i] = static_cast<float> (restoredState.getProperty (
+                "linearRandomFraction" + juce::String (static_cast<int> (i)), 0.0));
+
+        restoringState.store (true, std::memory_order_release);
+        const auto request = randomRequestSequence.fetch_add (1, std::memory_order_acq_rel) + 1;
+        randomRequestHandledSequence.store (request, std::memory_order_release);
+        parameters.replaceState (restoredState);
+        linearRandomMode.store (restoreRandomMode, std::memory_order_release);
+        publishRandomFractions (restoredFractions);
+        restoringState.store (false, std::memory_order_release);
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

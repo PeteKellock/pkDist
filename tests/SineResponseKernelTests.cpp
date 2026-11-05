@@ -40,6 +40,8 @@ void configureParameters (PkDistAudioProcessor& processor, bool oversampling)
     setFloatParameter (processor, "upperHalfReversal", 0.23f);
     setFloatParameter (processor, "lowerHalfReversal", 0.71f);
     setFloatParameter (processor, "expLogMix", 0.46f);
+    setFloatParameter (processor, "linearPosition", -0.28f);
+    setFloatParameter (processor, "linearDeviation", 0.37f);
     setFloatParameter (processor, "amount", 0.68f);
     setBoolParameter (processor, "removeDc", true);
     setBoolParameter (processor, "rmsNormalize", true);
@@ -152,6 +154,9 @@ int main()
         offRequest.curve.upperHalfReversal = 0.23;
         offRequest.curve.lowerHalfReversal = 0.71;
         offRequest.curve.expLogMix = 0.46;
+        offRequest.curve.linearMode = LinearCurveMode::twoSegment;
+        offRequest.curve.linearPosition = -0.28;
+        offRequest.curve.linearDeviation = 0.37;
         offRequest.curve.rmsNormalize = true;
         offRequest.amount = 0.68f;
         offRequest.dcMix = 1.0f;

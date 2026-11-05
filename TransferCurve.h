@@ -5,12 +5,24 @@
 #include <cmath>
 #include <cstdint>
 
+enum class LinearCurveMode : uint8_t
+{
+    twoSegment,
+    random
+};
+
 constexpr double transferCurvePi = 3.14159265358979323846264338327950288;
 constexpr size_t rmsReferenceSamplesPerAmplitude = 4096;
 constexpr std::array<double, 4> rmsReferenceAmplitudes { 0.25, 0.5, 0.75, 1.0 };
 
 struct TransferCurveParameters
 {
+    LinearCurveMode linearMode = LinearCurveMode::twoSegment;
+    double linearPosition = 0.0;
+    double linearDeviation = 0.0;
+    int linearSegments = 3;
+    double linearMaxDeviation = 0.0;
+    std::array<double, 7> linearRandomFractions {};
     double a1 = 1.0;
     double a2 = 0.0;
     double a3 = 0.0;
@@ -66,15 +78,78 @@ inline double splitExponentialLogCurve (double x, const TransferCurveParameters&
         : -exponentialLogBlend (-x, lowerBend, p.expLogMix);
 }
 
+inline double linearKneeHeight (double x, double deviation)
+{
+    return deviation >= 0.0 ? x + deviation * (1.0 - x)
+                            : x + deviation * (1.0 + x);
+}
+
+inline double interpolateLinearSegment (double x, double xa, double ya, double xb, double yb)
+{
+    return ya + (x - xa) * (yb - ya) / (xb - xa);
+}
+
+inline double evaluateLinearCurve (double x, const TransferCurveParameters& p)
+{
+    if (x < -1.0 || x > 1.0)
+        return x;
+
+    if (p.linearMode == LinearCurveMode::twoSegment)
+    {
+        const auto deviation = std::clamp (p.linearDeviation, -1.0, 1.0);
+        if (std::abs (deviation) < 0.0005)
+            return x;
+
+        const auto position = std::clamp (p.linearPosition, -1.0, 1.0);
+        const auto knee = linearKneeHeight (position, deviation);
+        if (position <= -1.0)
+        {
+            if (x <= -1.0)
+                return knee;
+            return interpolateLinearSegment (x, -1.0, knee, 1.0, 1.0);
+        }
+        if (position >= 1.0)
+        {
+            if (x >= 1.0)
+                return knee;
+            return interpolateLinearSegment (x, -1.0, -1.0, 1.0, knee);
+        }
+
+        if (x <= position)
+            return interpolateLinearSegment (x, -1.0, -1.0, position, knee);
+        return interpolateLinearSegment (x, position, knee, 1.0, 1.0);
+    }
+
+    const auto maxDeviation = std::clamp (p.linearMaxDeviation, 0.0, 1.0);
+    if (maxDeviation < 0.0005)
+        return x;
+
+    const auto segmentCount = std::clamp (p.linearSegments, 3, 8);
+    auto xa = -1.0;
+    auto ya = -1.0;
+    for (int i = 1; i < segmentCount; ++i)
+    {
+        const auto xb = -1.0 + 2.0 * static_cast<double> (i) / segmentCount;
+        const auto deviation = maxDeviation * std::clamp (
+            p.linearRandomFractions[static_cast<size_t> (i - 1)], -1.0, 1.0);
+        const auto yb = linearKneeHeight (xb, deviation);
+        if (x <= xb)
+            return interpolateLinearSegment (x, xa, ya, xb, yb);
+        xa = xb;
+        ya = yb;
+    }
+    return interpolateLinearSegment (x, xa, ya, 1.0, 1.0);
+}
+
 inline double evaluateTransferCurve (double x, const TransferCurveParameters& p)
 {
-    auto shapedInput = x;
-    if (x >= -1.0 && x <= 1.0)
+    auto shapedInput = evaluateLinearCurve (x, p);
+    if (shapedInput >= -1.0 && shapedInput <= 1.0)
     {
         const auto crossfade = std::abs (p.singleCurve) + std::abs (p.splitCurve);
         if (crossfade > 0.0)
-            shapedInput = (std::abs (p.singleCurve) * singleExponentialLogCurve (x, p)
-                         + std::abs (p.splitCurve) * splitExponentialLogCurve (x, p))
+            shapedInput = (std::abs (p.singleCurve) * singleExponentialLogCurve (shapedInput, p)
+                         + std::abs (p.splitCurve) * splitExponentialLogCurve (shapedInput, p))
                         / crossfade;
     }
 

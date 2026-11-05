@@ -77,7 +77,7 @@ private:
     PkDistAudioProcessor& pluginProcessor;
     PkDistLookAndFeel lookAndFeel;
     TransferCurveDisplay graphDisplay;
-    std::array<juce::GroupComponent, 4> groups;
+    std::array<juce::GroupComponent, 5> groups;
     juce::Rectangle<int> amountPanelBounds;
     juce::Rectangle<int> optionsPanelBounds;
     juce::Slider amountSlider;
@@ -86,6 +86,11 @@ private:
     std::array<juce::Slider, 15> sliders;
     std::array<juce::Label, 15> parameterLabels;
     std::array<juce::Label, 15> valueLabels;
+    std::array<juce::Slider, 4> linearSliders;
+    std::array<juce::Label, 4> linearLabels;
+    std::array<juce::Label, 4> linearValueLabels;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4>
+        linearSliderAttachments;
     juce::ToggleButton rmsToggle;
     juce::ToggleButton dcToggle;
     juce::ToggleButton oversamplingToggle;

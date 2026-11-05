@@ -15,6 +15,7 @@ static_assert (std::atomic<bool>::is_always_lock_free,
                "pkDist requires lock-free bool atomics for snapshot publication");
 
 class PkDistAudioProcessor final : public juce::AudioProcessor,
+                                   private juce::AudioProcessorValueTreeState::Listener,
                                    private juce::Thread
 {
 public:
@@ -48,29 +49,46 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     TransferCurveParameters getTransferCurveParameters() const;
+    void setLinearCurveMode (LinearCurveMode mode) noexcept;
+    void resetLinearRandomFractions() noexcept;
     float getNormalizationGain() const noexcept;
     float getDspLoad() const noexcept { return dspLoadPercent.load (std::memory_order_relaxed); }
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void run() override;
+    void parameterChanged (const juce::String& parameterID, float newValue) override;
     void publishNormalizationSnapshot (const TransferCurveParameters& snapshot);
     bool readNormalizationSnapshot (TransferCurveParameters& snapshot, uint64_t& sequence) const;
+    void publishRandomFractions (const std::array<float, 7>& fractions) noexcept;
+    bool publishGeneratedRandomFractions (const std::array<float, 7>& fractions,
+                                          uint64_t requestSequence) noexcept;
+    bool readRandomFractions (std::array<float, 7>& fractions) const noexcept;
 
     std::atomic<float>* amountParameter = nullptr;
     std::array<std::atomic<float>*, 15> curveParameters {};
+    std::array<std::atomic<float>*, 4> linearParameters {};
     std::atomic<float>* rmsNormalizeParameter = nullptr;
     std::atomic<float>* removeDcParameter = nullptr;
     std::atomic<float>* oversamplingParameter = nullptr;
 
-    std::array<std::atomic<float>, 15> normalizationMailbox {};
+    std::array<std::atomic<float>, 26> normalizationMailbox {};
     std::atomic<bool> normalizationMailboxRmsEnabled { false };
+    std::atomic<bool> normalizationMailboxLinearRandomMode { false };
     std::atomic<uint64_t> mailboxSequence { 0 };
     std::atomic<float> computedNormalizationGain { 1.0f };
     std::atomic<uint64_t> computedNormalizationSequence { 0 };
     TransferCurveParameters lastSubmittedSnapshot;
     bool hasSubmittedSnapshot = false;
     uint64_t lastSubmittedSequence = 0;
+
+    std::atomic<bool> linearRandomMode { false };
+    std::atomic<bool> restoringState { false };
+    std::atomic<uint64_t> randomRequestSequence { 0 };
+    std::atomic<uint64_t> randomRequestHandledSequence { 0 };
+    std::atomic<uint64_t> randomFractionsSequence { 0 };
+    std::array<std::atomic<float>, 7> randomFractions {};
+    juce::Random randomGenerator;
 
     PkDistDspKernel dspKernel;
     double hostSampleRate = 44100.0;
