@@ -39,6 +39,33 @@ int main()
         if (! near (evaluateTransferCurve (x, identity), x, 1.0e-12))
             return 1;
 
+    auto polySinu = identity;
+    polySinu.a1 = 0.65;
+    polySinu.a2 = -0.2;
+    polySinu.depth = 0.72;
+    polySinu.frequency = 1.3;
+    const auto phaseRadians = 0.37;
+    polySinu.phaseDegrees = phaseRadians * 180.0 / transferCurvePi;
+    polySinu.clippingAmount = 0.36;
+    polySinu.threshold = 0.2;
+    const auto q = 0.43;
+    const auto polynomial = polySinu.a1 * q + polySinu.a2 * q * q;
+    const auto serialW = polynomial + polySinu.depth * std::sin (
+        2.0 * transferCurvePi * polySinu.frequency * polynomial + phaseRadians);
+    const auto clipBlend = std::sqrt (polySinu.clippingAmount);
+    const auto clipThreshold = 1.0 - 0.95 * polySinu.threshold;
+    const auto expectedSerial = (1.0 - clipBlend) * serialW
+                              + clipBlend * std::clamp (serialW, -clipThreshold, clipThreshold);
+    if (! near (evaluateTransferCurve (q, polySinu), expectedSerial, 1.0e-12))
+        return 44;
+
+    polySinu.depth = 0.0;
+    const auto expectedZeroDepth = (1.0 - clipBlend) * polynomial
+                                 + clipBlend * std::clamp (polynomial, -clipThreshold,
+                                                           clipThreshold);
+    if (! near (evaluateTransferCurve (q, polySinu), expectedZeroDepth, 1.0e-12))
+        return 46;
+
     auto linearTwo = identity;
     linearTwo.linearPosition = 0.25;
     linearTwo.linearDeviation = 0.6;
