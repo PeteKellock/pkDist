@@ -197,6 +197,11 @@ private:
     juce::ToggleButton normalizeTCToggle;
     juce::ToggleButton normalizeEveryStageToggle;
     juce::Label dspLoadLabel;
+    std::array<juce::TextButton, 5> sectionRandomizeButtons {
+        juce::TextButton { "Rand" }, juce::TextButton { "Rand" },
+        juce::TextButton { "Rand" }, juce::TextButton { "Rand" },
+        juce::TextButton { "Rand" }
+    };
     juce::TextButton resetButton { "Reset" };
     juce::TextButton randomizeButton { "Randomize" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;

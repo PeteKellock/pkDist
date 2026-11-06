@@ -4,6 +4,8 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <initializer_list>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -229,6 +231,14 @@ int main()
         for (auto index = 0; index < editor->getNumChildComponents(); ++index)
             if (auto* button = dynamic_cast<juce::TextButton*> (editor->getChildComponent (index));
                 button != nullptr && button->getButtonText() == text)
+                return button;
+        return nullptr;
+    };
+    const auto findNamedButton = [&editor] (const juce::String& name) -> juce::TextButton*
+    {
+        for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+            if (auto* button = dynamic_cast<juce::TextButton*> (editor->getChildComponent (index));
+                button != nullptr && button->getName() == name)
                 return button;
         return nullptr;
     };
@@ -516,6 +526,68 @@ int main()
         std::cerr << "Could not find the Linear Reset and Randomize editor buttons.\n";
         return 12;
     }
+
+    constexpr std::array<const char*, 19> allSliderIDs
+        { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation",
+          "a1", "a2", "a3", "a4", "a5", "singleCurve", "splitCurve",
+          "upperHalfReversal", "lowerHalfReversal", "expLogMix", "depth", "frequency",
+          "phase", "clipAmount", "threshold" };
+    const auto findSliderIndex = [&allSliderIDs] (const char* id)
+    {
+        for (size_t i = 0; i < allSliderIDs.size(); ++i)
+            if (std::strcmp (allSliderIDs[i], id) == 0)
+                return i;
+        return allSliderIDs.size();
+    };
+    const auto sectionRandomizerWorks = [&] (const char* buttonName,
+                                             std::initializer_list<const char*> sectionIDs)
+    {
+        std::array<bool, allSliderIDs.size()> isInSection {};
+        for (const auto* id : sectionIDs)
+        {
+            const auto index = findSliderIndex (id);
+            if (index == allSliderIDs.size())
+                return false;
+            isInSection[index] = true;
+            auto* parameter = uiProcessor.parameters.getParameter (id);
+            parameter->setValueNotifyingHost (0.0f);
+        }
+        std::array<float, allSliderIDs.size()> before {};
+        for (size_t i = 0; i < allSliderIDs.size(); ++i)
+            before[i] = uiProcessor.parameters.getRawParameterValue (allSliderIDs[i])->load();
+        const auto normalizeTCBefore = uiProcessor.getTransferCurveParameters().normalizeTC;
+        const auto normalizeStagesBefore = uiProcessor.getTransferCurveParameters().normalizeEveryStage;
+        auto* button = findNamedButton (buttonName);
+        if (button == nullptr || button->getButtonText() != "Rand")
+            return false;
+        button->onClick();
+
+        auto changedInSection = false;
+        for (size_t i = 0; i < allSliderIDs.size(); ++i)
+        {
+            const auto after = uiProcessor.parameters.getRawParameterValue (allSliderIDs[i])->load();
+            if (isInSection[i])
+                changedInSection |= std::abs (after - before[i]) > 1.0e-7f;
+            else if (std::abs (after - before[i]) > 1.0e-7f)
+                return false;
+        }
+        const auto parameters = uiProcessor.getTransferCurveParameters();
+        return changedInSection && parameters.normalizeTC == normalizeTCBefore
+            && parameters.normalizeEveryStage == normalizeStagesBefore;
+    };
+
+    if (! sectionRandomizerWorks ("randomizeLinear",
+            { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" })
+        || ! sectionRandomizerWorks ("randomizeExponentialLog",
+            { "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal", "expLogMix" })
+        || ! sectionRandomizerWorks ("randomizePolynomial", { "a1", "a2", "a3", "a4", "a5" })
+        || ! sectionRandomizerWorks ("randomizeSinusoid", { "depth", "frequency", "phase" })
+        || ! sectionRandomizerWorks ("randomizeClipping", { "clipAmount", "threshold" }))
+    {
+        std::cerr << "A section Rand button changed controls outside its own section.\n";
+        return 56;
+    }
+
     resetButton->onClick();
     const auto resetCurve = uiProcessor.getTransferCurveParameters();
     if (resetCurve.linearMode != LinearCurveMode::twoSegment
@@ -538,14 +610,30 @@ int main()
         return 13;
     }
 
+    std::array<float, allSliderIDs.size()> beforeGlobalRandomize {};
+    for (size_t i = 0; i < allSliderIDs.size(); ++i)
+        beforeGlobalRandomize[i] = uiProcessor.parameters.getRawParameterValue (allSliderIDs[i])->load();
+    const auto normalizeTCBeforeGlobal = uiProcessor.getTransferCurveParameters().normalizeTC;
+    const auto normalizeStagesBeforeGlobal = uiProcessor.getTransferCurveParameters().normalizeEveryStage;
+    const auto amountBeforeGlobal = uiProcessor.parameters.getRawParameterValue ("amount")->load();
     randomizeButton->onClick();
     const auto randomizedCurve = uiProcessor.getTransferCurveParameters();
+    auto globalRandomizeChangedSlider = false;
+    for (size_t i = 0; i < allSliderIDs.size(); ++i)
+        globalRandomizeChangedSlider |= std::abs (
+            uiProcessor.parameters.getRawParameterValue (allSliderIDs[i])->load()
+            - beforeGlobalRandomize[i]) > 1.0e-7f;
     if (randomizedCurve.linearMode != LinearCurveMode::random
         || randomizedCurve.linearPosition < -1.0 || randomizedCurve.linearPosition > 1.0
         || randomizedCurve.linearDeviation < -1.0 || randomizedCurve.linearDeviation > 1.0
         || randomizedCurve.linearSegments < 3 || randomizedCurve.linearSegments > 8
         || randomizedCurve.linearMaxDeviation < 0.0 || randomizedCurve.linearMaxDeviation > 1.0
-        || ! randomizedCurve.normalizeTC || ! randomizedCurve.normalizeEveryStage)
+        || ! randomizedCurve.normalizeTC || ! randomizedCurve.normalizeEveryStage
+        || randomizedCurve.normalizeTC != normalizeTCBeforeGlobal
+        || randomizedCurve.normalizeEveryStage != normalizeStagesBeforeGlobal
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("amount")->load()
+                     - amountBeforeGlobal) > 1.0e-7f
+        || ! globalRandomizeChangedSlider)
     {
         std::cerr << "Randomize did not randomize Linear controls and select random mode.\n";
         return 14;

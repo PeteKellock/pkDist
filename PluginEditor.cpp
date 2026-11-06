@@ -580,6 +580,47 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
             : "DSP Load: " + juce::String (pluginProcessor.getDspLoad(), 1) + "%",
             juce::dontSendNotification);
     };
+    auto* random = &juce::Random::getSystemRandom();
+    const auto randomizeSlider = [random] (juce::Slider& slider, float minimum,
+                                             float maximum, float step)
+    {
+        if (step <= 0.0f)
+        {
+            slider.setValue (slider.getNormalisableRange().convertFrom0to1 (random->nextDouble()),
+                             juce::sendNotificationSync);
+            return;
+        }
+        const auto count = juce::roundToInt ((maximum - minimum) / step);
+        const auto selectedStep = random->nextInt (count + 1);
+        slider.setValue (minimum + selectedStep * step, juce::sendNotificationSync);
+    };
+    const auto randomizeLinearSection = [this, randomizeSlider]
+    {
+        for (size_t i = 0; i < linearSliders.size(); ++i)
+            randomizeSlider (linearSliders[i], linearParameterMinimums[i],
+                             linearParameterMaximums[i], linearParameterSteps[i]);
+        pluginProcessor.setLinearCurveMode (LinearCurveMode::random);
+    };
+    const auto randomizeCurveRange = [this, randomizeSlider] (size_t first, size_t count)
+    {
+        for (size_t i = first; i < first + count; ++i)
+            randomizeSlider (sliders[i], parameterMinimums[i],
+                             parameterMaximums[i], parameterSteps[i]);
+    };
+
+    sectionRandomizeButtons[0].setName ("randomizeLinear");
+    sectionRandomizeButtons[1].setName ("randomizeExponentialLog");
+    sectionRandomizeButtons[2].setName ("randomizePolynomial");
+    sectionRandomizeButtons[3].setName ("randomizeSinusoid");
+    sectionRandomizeButtons[4].setName ("randomizeClipping");
+    sectionRandomizeButtons[0].onClick = randomizeLinearSection;
+    sectionRandomizeButtons[1].onClick = [randomizeCurveRange] { randomizeCurveRange (8, 5); };
+    sectionRandomizeButtons[2].onClick = [randomizeCurveRange] { randomizeCurveRange (0, 5); };
+    sectionRandomizeButtons[3].onClick = [randomizeCurveRange] { randomizeCurveRange (5, 3); };
+    sectionRandomizeButtons[4].onClick = [randomizeCurveRange] { randomizeCurveRange (13, 2); };
+    for (auto& button : sectionRandomizeButtons)
+        addAndMakeVisible (button);
+
     resetButton.onClick = [this]
     {
         for (size_t i = 0; i < sliders.size(); ++i)
@@ -589,35 +630,12 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         pluginProcessor.setLinearCurveMode (LinearCurveMode::twoSegment);
         pluginProcessor.resetLinearRandomFractions();
     };
-    randomizeButton.onClick = [this]
+    randomizeButton.onClick = [this, randomizeSlider, randomizeLinearSection]
     {
-        auto& random = juce::Random::getSystemRandom();
         for (size_t i = 0; i < sliders.size(); ++i)
-        {
-            if (parameterSteps[i] <= 0.0f)
-            {
-                sliders[i].setValue (
-                    sliders[i].getNormalisableRange().convertFrom0to1 (random.nextDouble()),
-                    juce::sendNotificationSync);
-                continue;
-            }
-            const auto count = juce::roundToInt ((parameterMaximums[i] - parameterMinimums[i])
-                                                  / parameterSteps[i]);
-            const auto step = random.nextInt (count + 1);
-            sliders[i].setValue (parameterMinimums[i] + step * parameterSteps[i],
-                                 juce::sendNotificationSync);
-        }
-        for (size_t i = 0; i < linearSliders.size(); ++i)
-        {
-            const auto count = juce::roundToInt (
-                (linearParameterMaximums[i] - linearParameterMinimums[i])
-                / linearParameterSteps[i]);
-            const auto step = random.nextInt (count + 1);
-            linearSliders[i].setValue (linearParameterMinimums[i]
-                                          + step * linearParameterSteps[i],
-                                       juce::sendNotificationSync);
-        }
-        pluginProcessor.setLinearCurveMode (LinearCurveMode::random);
+            randomizeSlider (sliders[i], parameterMinimums[i],
+                             parameterMaximums[i], parameterSteps[i]);
+        randomizeLinearSection();
     };
     addAndMakeVisible (resetButton);
     addAndMakeVisible (randomizeButton);
@@ -849,11 +867,6 @@ void PkDistAudioProcessorEditor::resized()
         juce::jmax (toggleWidth (dcToggle), juce::roundToInt (
             juce::GlyphArrangement::getStringWidth (toggleFont, "DSP Load: 100.0%")) + ui (4)));
     const auto optionsColumnGap = ui (24);
-    const auto buttonColumnWidth = ui (180);
-    const auto buttonStartGap = ui (28);
-    const auto buttonGap = ui (12);
-    const auto buttonsX = optionsArea.getX() + firstColumnWidth + optionsColumnGap
-                        + secondColumnWidth + buttonStartGap;
     const auto toggleY = optionsArea.getY();
     const auto secondColumnX = optionsArea.getX() + firstColumnWidth + optionsColumnGap;
     rmsToggle.setBounds (optionsArea.getX(), toggleY, firstColumnWidth, ui (38));
@@ -865,8 +878,23 @@ void PkDistAudioProcessorEditor::resized()
     normalizeTCToggle.setBounds (optionsArea.getX(), thirdRowY, firstColumnWidth, ui (38));
     normalizeEveryStageToggle.setBounds (secondColumnX, thirdRowY, secondColumnWidth, ui (38));
 
-    const auto buttonHeight = (optionsArea.getHeight() - ui (8)) / 2;
-    resetButton.setBounds (buttonsX, optionsArea.getY(), buttonColumnWidth, buttonHeight);
-    randomizeButton.setBounds (buttonsX + buttonColumnWidth + buttonGap, optionsArea.getY(),
-                               buttonColumnWidth, buttonHeight);
+    const auto sectionRandomizeWidth = ui (62);
+    const auto sectionRandomizeHeight = ui (30);
+    for (size_t i = 0; i < sectionRandomizeButtons.size(); ++i)
+    {
+        const auto group = groups[i].getBounds();
+        sectionRandomizeButtons[i].setBounds (
+            group.getRight() - ui (68), group.getY() + ui (3),
+            sectionRandomizeWidth, sectionRandomizeHeight);
+    }
+
+    const auto globalButtonWidth = ui (150);
+    const auto globalButtonHeight = ui (42);
+    const auto globalButtonGap = ui (6);
+    const auto globalButtonX = optionsArea.getRight() - globalButtonWidth;
+    const auto globalButtonY = optionsArea.getY() + ui (3);
+    randomizeButton.setBounds (globalButtonX, globalButtonY,
+                               globalButtonWidth, globalButtonHeight);
+    resetButton.setBounds (globalButtonX, globalButtonY + globalButtonHeight + globalButtonGap,
+                           globalButtonWidth, globalButtonHeight);
 }
