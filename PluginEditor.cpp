@@ -38,10 +38,10 @@ constexpr std::array<const char*, 4> linearParameterIDs
     { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
 constexpr std::array<const char*, 4> linearParameterNames
     { "Position", "Deviation", "# of Segments", "Max Deviation" };
-constexpr std::array<float, 4> linearParameterMinimums { -1.0f, -1.0f, 3.0f, 0.0f };
-constexpr std::array<float, 4> linearParameterMaximums { 1.0f, 1.0f, 8.0f, 1.0f };
+constexpr std::array<float, 4> linearParameterMinimums { 0.001f, -1.0f, 3.0f, 0.0f };
+constexpr std::array<float, 4> linearParameterMaximums { 0.999f, 1.0f, 8.0f, 1.0f };
 constexpr std::array<float, 4> linearParameterSteps { 0.001f, 0.001f, 1.0f, 0.001f };
-constexpr std::array<float, 4> linearParameterDefaults { 0.0f, 0.0f, 3.0f, 0.0f };
+constexpr std::array<float, 4> linearParameterDefaults { 0.5f, 0.0f, 3.0f, 0.0f };
 
 bool sameParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -559,11 +559,11 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     addAndMakeVisible (oversamplingToggle);
     oversamplingAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         pluginProcessor.parameters, "oversampling4x", oversamplingToggle);
-    normalizeTCToggle.setButtonText ("Normalize TC");
+    normalizeTCToggle.setButtonText ("Normalized Final TC");
     addAndMakeVisible (normalizeTCToggle);
     normalizeTCAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         pluginProcessor.parameters, "normalizeTC", normalizeTCToggle);
-    normalizeEveryStageToggle.setButtonText ("Normalize Every Stage");
+    normalizeEveryStageToggle.setButtonText ("Normalize Multiple Stages");
     addAndMakeVisible (normalizeEveryStageToggle);
     normalizeEveryStageAttachment = std::make_unique<
         juce::AudioProcessorValueTreeState::ButtonAttachment> (

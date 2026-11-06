@@ -40,6 +40,14 @@ int main()
 {
     juce::ScopedJuceInitialiser_GUI guiInitialiser;
     PkDistAudioProcessor processor;
+    auto* linearPositionParameter = processor.parameters.getParameter ("linearPosition");
+    if (std::abs (processor.parameters.getRawParameterValue ("linearPosition")->load() - 0.5f) > 1.0e-7f
+        || std::abs (linearPositionParameter->convertFrom0to1 (0.0f) - 0.001f) > 1.0e-7f
+        || std::abs (linearPositionParameter->convertFrom0to1 (1.0f) - 0.999f) > 1.0e-7f)
+    {
+        std::cerr << "Linear Position range or default does not use the fractional slider mapping.\n";
+        return 57;
+    }
     constexpr std::array<const char*, 5> newParameterIDs
         { "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal", "expLogMix" };
     for (const auto* parameterID : newParameterIDs)
@@ -430,8 +438,8 @@ int main()
 
     auto* positionValue = findEditableValue ("linearPosition");
     if (! enterText (*positionValue, "1.234")
-        || std::abs (uiProcessor.parameters.getRawParameterValue ("linearPosition")->load() - 1.0f) > 1.0e-6f
-        || positionValue->getText() != "1.000"
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("linearPosition")->load() - 0.999f) > 1.0e-6f
+        || positionValue->getText() != "0.999"
         || uiProcessor.getTransferCurveParameters().linearMode != LinearCurveMode::twoSegment)
     {
         std::cerr << "Linear input did not clamp, update its parameter, and preserve mode selection.\n";
@@ -591,7 +599,7 @@ int main()
     resetButton->onClick();
     const auto resetCurve = uiProcessor.getTransferCurveParameters();
     if (resetCurve.linearMode != LinearCurveMode::twoSegment
-        || std::abs (resetCurve.linearPosition) > 1.0e-6
+        || std::abs (resetCurve.linearPosition - 0.5) > 1.0e-6
         || std::abs (resetCurve.linearDeviation) > 1.0e-6
         || resetCurve.linearSegments != 3 || std::abs (resetCurve.linearMaxDeviation) > 1.0e-6
         || ! resetCurve.normalizeTC || ! resetCurve.normalizeEveryStage
@@ -624,7 +632,7 @@ int main()
             uiProcessor.parameters.getRawParameterValue (allSliderIDs[i])->load()
             - beforeGlobalRandomize[i]) > 1.0e-7f;
     if (randomizedCurve.linearMode != LinearCurveMode::random
-        || randomizedCurve.linearPosition < -1.0 || randomizedCurve.linearPosition > 1.0
+        || randomizedCurve.linearPosition < 0.001 || randomizedCurve.linearPosition > 0.999
         || randomizedCurve.linearDeviation < -1.0 || randomizedCurve.linearDeviation > 1.0
         || randomizedCurve.linearSegments < 3 || randomizedCurve.linearSegments > 8
         || randomizedCurve.linearMaxDeviation < 0.0 || randomizedCurve.linearMaxDeviation > 1.0

@@ -70,10 +70,14 @@ int main()
     auto stagesOnly = normalizedCase;
     stagesOnly.normalizeEveryStage = true;
     const auto stagesPrepared = prepareTransferCurve (stagesOnly, 2);
-    const auto linearRange = estimateTransferCurveRange (
-        [&] (double x) { return evaluateLinearStage (x, stagesOnly); });
-    if (! near (applyCurveNormalization (linearRange.first, stagesPrepared.stages[0]), -1.0, 1.0e-10)
-        || ! near (applyCurveNormalization (linearRange.second, stagesPrepared.stages[0]), 1.0, 1.0e-10)
+    const auto polynomialRange = estimateTransferCurveRange (
+        [&] (double x) { return evaluatePolynomialStage (x, stagesOnly); });
+    if (stagesPrepared.stages[0].scale != 1.0 || stagesPrepared.stages[0].offset != 0.0
+        || stagesPrepared.stages[1].scale != 1.0 || stagesPrepared.stages[1].offset != 0.0
+        || ! near (applyCurveNormalization (polynomialRange.first, stagesPrepared.stages[2]),
+                   -1.0, 1.0e-10)
+        || ! near (applyCurveNormalization (polynomialRange.second, stagesPrepared.stages[2]),
+                   1.0, 1.0e-10)
         || stagesPrepared.parameters.normalizeTC)
         return 51;
 
@@ -211,7 +215,7 @@ int main()
         return 46;
 
     auto linearTwo = identity;
-    linearTwo.linearPosition = 0.25;
+    linearTwo.linearPosition = 0.625;
     linearTwo.linearDeviation = 0.6;
     const auto positiveKnee = linearKneeHeight (0.25, 0.6);
     if (! near (evaluateLinearCurve (-1.0, linearTwo), -1.0, 0.0)
@@ -249,6 +253,11 @@ int main()
     for (const auto x : { -1.0, -0.37, 0.0, 0.82, 1.0 })
         if (evaluateLinearCurve (x, linearTwo) != x)
             return 34;
+
+    auto centeredPosition = identity;
+    centeredPosition.linearDeviation = 0.5;
+    if (! near (evaluateLinearCurve (0.0, centeredPosition), 0.5, 1.0e-12))
+        return 59;
 
     auto linearRandom = identity;
     linearRandom.linearMode = LinearCurveMode::random;

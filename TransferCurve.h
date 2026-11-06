@@ -20,7 +20,7 @@ constexpr std::array<double, 4> rmsReferenceAmplitudes { 0.25, 0.5, 0.75, 1.0 };
 struct TransferCurveParameters
 {
     LinearCurveMode linearMode = LinearCurveMode::twoSegment;
-    double linearPosition = 0.0;
+    double linearPosition = 0.5;
     double linearDeviation = 0.0;
     int linearSegments = 3;
     double linearMaxDeviation = 0.0;
@@ -120,7 +120,7 @@ inline double evaluateLinearCurve (double x, const TransferCurveParameters& p)
         if (std::abs (deviation) < 0.0005)
             return x;
 
-        const auto position = std::clamp (p.linearPosition, -1.0, 1.0);
+        const auto position = std::clamp (2.0 * p.linearPosition - 1.0, -1.0, 1.0);
         const auto knee = linearKneeHeight (position, deviation);
         if (position <= -1.0)
         {
@@ -217,11 +217,7 @@ inline double evaluatePreparedTransferCurve (double x, const PreparedTransferCur
 {
     const auto& p = prepared.parameters;
     auto value = evaluateLinearStage (x, p);
-    if (p.normalizeEveryStage)
-        value = applyCurveNormalization (value, prepared.stages[0]);
     value = evaluateExponentialLogStage (value, p);
-    if (p.normalizeEveryStage)
-        value = applyCurveNormalization (value, prepared.stages[1]);
     value = evaluatePolynomialStage (value, p);
     if (p.normalizeEveryStage)
         value = applyCurveNormalization (value, prepared.stages[2]);
@@ -344,8 +340,9 @@ inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters
     size_t boundaryCount = 0;
     if (p.linearMode == LinearCurveMode::twoSegment)
     {
-        if (p.linearPosition > -1.0 && p.linearPosition < 1.0)
-            boundaries[boundaryCount++] = p.linearPosition;
+        const auto position = 2.0 * p.linearPosition - 1.0;
+        if (position > -1.0 && position < 1.0)
+            boundaries[boundaryCount++] = position;
     }
     else
     {
@@ -355,20 +352,6 @@ inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters
     }
 
     auto allFinite = true;
-    const auto linearRange = estimateTransferCurveRange (
-        [&] (double x) { return evaluateLinearStage (x, p); }, boundaries, boundaryCount,
-        &allFinite);
-    prepared.normalizationDiagnostic |= ! allFinite;
-    prepared.stages[0] = makeCurveAffineNormalization (linearRange.first, linearRange.second);
-
-    std::array<double, 10> zeroBoundary {};
-    zeroBoundary[0] = 0.0;
-    const auto expRange = estimateTransferCurveRange (
-        [&] (double x) { return evaluateExponentialLogStage (x, p); }, zeroBoundary, 1,
-        &allFinite);
-    prepared.normalizationDiagnostic |= ! allFinite;
-    prepared.stages[1] = makeCurveAffineNormalization (expRange.first, expRange.second);
-
     const auto polynomialRange = estimateTransferCurveRange (
         [&] (double x) { return evaluatePolynomialStage (x, p); }, {}, 0, &allFinite);
     prepared.normalizationDiagnostic |= ! allFinite;
@@ -393,9 +376,7 @@ inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters
         [&] (double x)
         {
             auto value = evaluateLinearStage (x, p);
-            if (p.normalizeEveryStage) value = applyCurveNormalization (value, prepared.stages[0]);
             value = evaluateExponentialLogStage (value, p);
-            if (p.normalizeEveryStage) value = applyCurveNormalization (value, prepared.stages[1]);
             value = evaluatePolynomialStage (value, p);
             if (p.normalizeEveryStage) value = applyCurveNormalization (value, prepared.stages[2]);
             value = evaluateSinusoidStage (value, p);

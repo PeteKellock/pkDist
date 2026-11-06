@@ -157,7 +157,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     addFloat ("upperHalfReversal", "Upper Half Reversal", 0.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("lowerHalfReversal", "Lower Half Reversal", 0.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("expLogMix", "Exponential/Log", 0.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("linearPosition", "Position", -1.0f, 1.0f, 0.001f, 0.0f);
+    addFloat ("linearPosition", "Position", 0.001f, 0.999f, 0.001f, 0.5f);
     addFloat ("linearDeviation", "Deviation", -1.0f, 1.0f, 0.001f, 0.0f);
     addFloat ("linearSegments", "# of Segments", 3.0f, 8.0f, 1.0f, 3.0f);
     addFloat ("linearMaxDeviation", "Max Deviation", 0.0f, 1.0f, 0.001f, 0.0f);
