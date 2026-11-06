@@ -79,10 +79,10 @@ SineResponseResult SineResponseWorker::render (const SineResponseRequest& reques
     result.generation = request.generation;
 
     auto targets = PkDistDspTargets {};
-    targets.curve = request.curve;
+    targets.curve = request.preparedCurve.parameters;
+    targets.preparedCurve = request.preparedCurve;
     targets.amount = request.amount;
-    targets.normalizationGain = request.curve.rmsNormalize
-        ? static_cast<float> (calculateTransferCurveGain (request.curve)) : 1.0f;
+    targets.normalizationGain = static_cast<float> (request.preparedCurve.rmsGain);
     targets.dcMix = request.dcMix;
     targets.oversamplingEnabled = request.oversamplingEnabled;
 

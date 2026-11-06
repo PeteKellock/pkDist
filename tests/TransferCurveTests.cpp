@@ -1,5 +1,6 @@
 #include "../TransferCurve.h"
 
+#include <chrono>
 #include <cmath>
 #include <iostream>
 
@@ -38,6 +39,131 @@ int main()
     for (const auto x : { -1.0, -0.5, 0.0, 0.5, 1.0 })
         if (! near (evaluateTransferCurve (x, identity), x, 1.0e-12))
             return 1;
+
+    auto normalizedCase = identity;
+    normalizedCase.linearPosition = 0.31;
+    normalizedCase.linearDeviation = -0.42;
+    normalizedCase.singleCurve = 6.5;
+    normalizedCase.expLogMix = 0.38;
+    normalizedCase.a1 = 0.8;
+    normalizedCase.a3 = 0.27;
+    normalizedCase.depth = 0.64;
+    normalizedCase.frequency = 7.3;
+    normalizedCase.phaseDegrees = 37.0;
+    normalizedCase.clippingAmount = 0.42;
+    normalizedCase.threshold = 0.61;
+    auto tcOnly = normalizedCase;
+    tcOnly.normalizeTC = true;
+    const auto tcPrepared = prepareTransferCurve (tcOnly, 1);
+    auto minimum = std::numeric_limits<double>::infinity();
+    auto maximum = -std::numeric_limits<double>::infinity();
+    for (int i = 0; i <= 8192; ++i)
+    {
+        const auto x = -1.0 + 2.0 * i / 8192.0;
+        const auto y = evaluatePreparedTransferCurve (x, tcPrepared);
+        minimum = std::min (minimum, y);
+        maximum = std::max (maximum, y);
+    }
+    if (! near (minimum, -1.0, 0.015) || ! near (maximum, 1.0, 0.015))
+        return 50;
+
+    auto stagesOnly = normalizedCase;
+    stagesOnly.normalizeEveryStage = true;
+    const auto stagesPrepared = prepareTransferCurve (stagesOnly, 2);
+    const auto linearRange = estimateTransferCurveRange (
+        [&] (double x) { return evaluateLinearStage (x, stagesOnly); });
+    if (! near (applyCurveNormalization (linearRange.first, stagesPrepared.stages[0]), -1.0, 1.0e-10)
+        || ! near (applyCurveNormalization (linearRange.second, stagesPrepared.stages[0]), 1.0, 1.0e-10)
+        || stagesPrepared.parameters.normalizeTC)
+        return 51;
+
+    auto bothEnabled = normalizedCase;
+    bothEnabled.normalizeTC = true;
+    bothEnabled.normalizeEveryStage = true;
+    const auto bothPrepared = prepareTransferCurve (bothEnabled, 3);
+    minimum = std::numeric_limits<double>::infinity();
+    maximum = -std::numeric_limits<double>::infinity();
+    for (int i = 0; i <= 8192; ++i)
+    {
+        const auto x = -1.0 + 2.0 * i / 8192.0;
+        const auto y = evaluatePreparedTransferCurve (x, bothPrepared);
+        minimum = std::min (minimum, y);
+        maximum = std::max (maximum, y);
+    }
+    if (! near (minimum, -1.0, 0.015) || ! near (maximum, 1.0, 0.015))
+        return 52;
+
+    auto constantCurve = identity;
+    constantCurve.linearPosition = -1.0;
+    constantCurve.linearDeviation = 1.0;
+    constantCurve.normalizeEveryStage = true;
+    constantCurve.normalizeTC = true;
+    const auto constantPrepared = prepareTransferCurve (constantCurve, 4);
+    if (constantPrepared.stages[0].scale != 1.0
+        || constantPrepared.stages[0].offset != 0.0
+        || ! near (evaluatePreparedTransferCurve (0.2, constantPrepared), 1.0, 1.0e-12))
+        return 53;
+
+    auto flatCurve = identity;
+    flatCurve.a1 = flatCurve.a2 = flatCurve.a3 = flatCurve.a4 = flatCurve.a5 = 0.0;
+    flatCurve.depth = 0.0;
+    flatCurve.normalizeTC = true;
+    const auto flatPrepared = prepareTransferCurve (flatCurve, 5);
+    if (flatPrepared.finalCurve.scale != 1.0 || flatPrepared.finalCurve.offset != 0.0
+        || ! near (evaluatePreparedTransferCurve (0.37, flatPrepared), 0.0, 1.0e-12))
+        return 54;
+
+    auto unusableCurve = identity;
+    unusableCurve.a2 = std::numeric_limits<double>::quiet_NaN();
+    unusableCurve.normalizeTC = true;
+    const auto fallbackCurve = prepareTransferCurve (unusableCurve, 9);
+    if (! fallbackCurve.normalizationDiagnostic
+        || ! std::isfinite (evaluatePreparedTransferCurve (0.43, fallbackCurve))
+        || fallbackCurve.parameters.a2 == 0.0)
+        return 57;
+
+    auto sharpCurve = normalizedCase;
+    sharpCurve.linearMode = LinearCurveMode::random;
+    sharpCurve.linearSegments = 8;
+    sharpCurve.linearMaxDeviation = 0.93;
+    sharpCurve.linearRandomFractions = { -0.96, 0.91, -0.88, 0.97, -0.93, 0.89, -0.95 };
+    sharpCurve.frequency = 100.0;
+    sharpCurve.a1 = 1.0;
+    sharpCurve.a2 = -0.91;
+    sharpCurve.a3 = 0.83;
+    sharpCurve.a4 = -0.74;
+    sharpCurve.a5 = 0.62;
+    sharpCurve.clippingAmount = 1.0;
+    sharpCurve.threshold = 0.97;
+    sharpCurve.normalizeEveryStage = true;
+    sharpCurve.normalizeTC = true;
+    const auto representativeStart = std::chrono::steady_clock::now();
+    const auto representativePrepared = prepareTransferCurve (normalizedCase, 5);
+    const auto representativeMicros = std::chrono::duration_cast<std::chrono::microseconds> (
+        std::chrono::steady_clock::now() - representativeStart).count();
+    if (representativePrepared.normalizationDiagnostic)
+        return 58;
+    const auto preparationStart = std::chrono::steady_clock::now();
+    const auto sharpPrepared = prepareTransferCurve (sharpCurve, 7);
+    const auto preparationMicros = std::chrono::duration_cast<std::chrono::microseconds> (
+        std::chrono::steady_clock::now() - preparationStart).count();
+    for (int i = 0; i <= 8192; ++i)
+    {
+        const auto x = -1.0 + 2.0 * i / 8192.0;
+        if (! std::isfinite (evaluatePreparedTransferCurve (x, sharpPrepared)))
+            return 55;
+    }
+    std::cout << "Representative coefficient preparation: " << representativeMicros << " us; "
+              << "high-frequency/sharp preparation: " << preparationMicros << " us\n";
+
+    auto rmsIndependent = tcOnly;
+    rmsIndependent.rmsNormalize = false;
+    const auto rmsOffPrepared = prepareTransferCurve (rmsIndependent, 7);
+    rmsIndependent.rmsNormalize = true;
+    const auto rmsOnPrepared = prepareTransferCurve (rmsIndependent, 8);
+    if (! near (evaluatePreparedTransferCurve (0.29, rmsOffPrepared),
+                evaluatePreparedTransferCurve (0.29, rmsOnPrepared), 0.0))
+        return 56;
 
     auto polySinu = identity;
     polySinu.a1 = 0.65;

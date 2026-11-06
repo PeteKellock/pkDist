@@ -166,10 +166,10 @@ int main()
         const auto actual = captureReferenceScenarios();
         if (! verifyFixture (actual, readFixture()))
         {
-            std::cerr << "Audio output differs from the c68f1e4 reference fixture.\n";
+            std::cerr << "Audio output differs from the current-main reference fixture.\n";
             return 1;
         }
-        std::cout << "Audio output matches the c68f1e4 reference fixture.\n";
+        std::cout << "Audio output matches the current-main reference fixture.\n";
         return 0;
     }
     catch (const std::exception& error)

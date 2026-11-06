@@ -49,6 +49,7 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     TransferCurveParameters getTransferCurveParameters() const;
+    PreparedTransferCurve getPreparedTransferCurve() const noexcept;
     void setLinearCurveMode (LinearCurveMode mode) noexcept;
     void resetLinearRandomFractions() noexcept;
     float getNormalizationGain() const noexcept;
@@ -60,6 +61,8 @@ private:
     void parameterChanged (const juce::String& parameterID, float newValue) override;
     void publishNormalizationSnapshot (const TransferCurveParameters& snapshot);
     bool readNormalizationSnapshot (TransferCurveParameters& snapshot, uint64_t& sequence) const;
+    void publishPreparedSnapshot (const PreparedTransferCurve& snapshot) noexcept;
+    bool readPreparedSnapshot (PreparedTransferCurve& snapshot) const noexcept;
     void publishRandomFractions (const std::array<float, 7>& fractions) noexcept;
     bool publishGeneratedRandomFractions (const std::array<float, 7>& fractions,
                                           uint64_t requestSequence) noexcept;
@@ -71,16 +74,20 @@ private:
     std::atomic<float>* rmsNormalizeParameter = nullptr;
     std::atomic<float>* removeDcParameter = nullptr;
     std::atomic<float>* oversamplingParameter = nullptr;
+    std::atomic<float>* normalizeTCParameter = nullptr;
+    std::atomic<float>* normalizeEveryStageParameter = nullptr;
 
     std::array<std::atomic<float>, 26> normalizationMailbox {};
     std::atomic<bool> normalizationMailboxRmsEnabled { false };
     std::atomic<bool> normalizationMailboxLinearRandomMode { false };
+    std::atomic<bool> normalizationMailboxTCEnabled { false };
+    std::atomic<bool> normalizationMailboxEveryStageEnabled { false };
     std::atomic<uint64_t> mailboxSequence { 0 };
+    std::array<std::atomic<uint64_t>, 45> preparedMailbox {};
+    std::atomic<uint64_t> preparedMailboxSequence { 0 };
     std::atomic<float> computedNormalizationGain { 1.0f };
     std::atomic<uint64_t> computedNormalizationSequence { 0 };
-    TransferCurveParameters lastSubmittedSnapshot;
-    bool hasSubmittedSnapshot = false;
-    uint64_t lastSubmittedSequence = 0;
+    std::atomic<uint64_t> lastSubmittedSequence { 0 };
 
     std::atomic<bool> linearRandomMode { false };
     std::atomic<bool> restoringState { false };

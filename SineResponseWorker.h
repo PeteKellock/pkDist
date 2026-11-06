@@ -10,7 +10,7 @@ struct SineResponseRequest
 {
     uint64_t generation = 0;
     double sampleRate = 44100.0;
-    TransferCurveParameters curve;
+    PreparedTransferCurve preparedCurve;
     float amount = 0.0f;
     float dcMix = 0.0f;
     bool oversamplingEnabled = false;

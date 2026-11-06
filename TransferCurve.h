@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <utility>
 
 enum class LinearCurveMode : uint8_t
 {
@@ -39,6 +41,24 @@ struct TransferCurveParameters
     double clippingAmount = 0.0;
     double threshold = 0.0;
     bool rmsNormalize = false;
+    bool normalizeTC = false;
+    bool normalizeEveryStage = false;
+};
+
+struct CurveAffineNormalization
+{
+    double scale = 1.0;
+    double offset = 0.0;
+};
+
+struct PreparedTransferCurve
+{
+    TransferCurveParameters parameters;
+    std::array<CurveAffineNormalization, 5> stages {};
+    CurveAffineNormalization finalCurve;
+    double rmsGain = 1.0;
+    uint64_t generation = 0;
+    bool normalizationDiagnostic = false;
 };
 
 inline double exponentialCurve (double u, double bend)
@@ -141,32 +161,263 @@ inline double evaluateLinearCurve (double x, const TransferCurveParameters& p)
     return interpolateLinearSegment (x, xa, ya, 1.0, 1.0);
 }
 
-inline double evaluateTransferCurve (double x, const TransferCurveParameters& p)
+inline double evaluateLinearStage (double x, const TransferCurveParameters& p)
 {
-    auto shapedInput = evaluateLinearCurve (x, p);
-    if (shapedInput >= -1.0 && shapedInput <= 1.0)
+    return evaluateLinearCurve (x, p);
+}
+
+inline double evaluateExponentialLogStage (double x, const TransferCurveParameters& p)
+{
+    if (x >= -1.0 && x <= 1.0)
     {
         const auto crossfade = std::abs (p.singleCurve) + std::abs (p.splitCurve);
         if (crossfade > 0.0)
-            shapedInput = (std::abs (p.singleCurve) * singleExponentialLogCurve (shapedInput, p)
-                         + std::abs (p.splitCurve) * splitExponentialLogCurve (shapedInput, p))
-                        / crossfade;
+            return (std::abs (p.singleCurve) * singleExponentialLogCurve (x, p)
+                  + std::abs (p.splitCurve) * splitExponentialLogCurve (x, p)) / crossfade;
     }
-
-    const auto x2 = shapedInput * shapedInput;
-    const auto x4 = x2 * x2;
-    const auto polynomial = p.a1 * shapedInput + p.a2 * x2 + p.a3 * x2 * shapedInput
-                          + p.a4 * x4 + p.a5 * x4 * shapedInput;
-    const auto phase = p.phaseDegrees * (transferCurvePi / 180.0);
-    const auto shaped = polynomial + p.depth * std::sin (
-        transferCurvePi * p.frequency * polynomial + phase);
-    const auto clipBlend = std::sqrt (std::clamp (p.clippingAmount, 0.0, 1.0));
-    const auto clipThreshold = 1.0 - 0.95 * std::clamp (p.threshold, 0.0, 1.0);
-    const auto clipped = std::clamp (shaped, -clipThreshold, clipThreshold);
-    return (1.0 - clipBlend) * shaped + clipBlend * clipped;
+    return x;
 }
 
-inline double calculateTransferCurveGain (const TransferCurveParameters& p)
+inline double evaluatePolynomialStage (double x, const TransferCurveParameters& p)
+{
+    const auto x2 = x * x;
+    const auto x4 = x2 * x2;
+    return p.a1 * x + p.a2 * x2 + p.a3 * x2 * x + p.a4 * x4 + p.a5 * x4 * x;
+}
+
+inline double evaluateSinusoidStage (double x, const TransferCurveParameters& p)
+{
+    const auto phase = p.phaseDegrees * (transferCurvePi / 180.0);
+    return x + p.depth * std::sin (transferCurvePi * p.frequency * x + phase);
+}
+
+inline double evaluateClippingStage (double x, const TransferCurveParameters& p)
+{
+    const auto clipBlend = std::sqrt (std::clamp (p.clippingAmount, 0.0, 1.0));
+    const auto clipThreshold = 1.0 - 0.95 * std::clamp (p.threshold, 0.0, 1.0);
+    const auto clipped = std::clamp (x, -clipThreshold, clipThreshold);
+    return (1.0 - clipBlend) * x + clipBlend * clipped;
+}
+
+inline double evaluateTransferCurve (double x, const TransferCurveParameters& p)
+{
+    auto value = evaluateLinearStage (x, p);
+    value = evaluateExponentialLogStage (value, p);
+    value = evaluatePolynomialStage (value, p);
+    value = evaluateSinusoidStage (value, p);
+    return evaluateClippingStage (value, p);
+}
+
+inline double applyCurveNormalization (double value, const CurveAffineNormalization& coefficients)
+{
+    return coefficients.scale * value + coefficients.offset;
+}
+
+inline double evaluatePreparedTransferCurve (double x, const PreparedTransferCurve& prepared)
+{
+    const auto& p = prepared.parameters;
+    auto value = evaluateLinearStage (x, p);
+    if (p.normalizeEveryStage)
+        value = applyCurveNormalization (value, prepared.stages[0]);
+    value = evaluateExponentialLogStage (value, p);
+    if (p.normalizeEveryStage)
+        value = applyCurveNormalization (value, prepared.stages[1]);
+    value = evaluatePolynomialStage (value, p);
+    if (p.normalizeEveryStage)
+        value = applyCurveNormalization (value, prepared.stages[2]);
+    value = evaluateSinusoidStage (value, p);
+    if (p.normalizeEveryStage)
+        value = applyCurveNormalization (value, prepared.stages[3]);
+    value = evaluateClippingStage (value, p);
+    if (p.normalizeEveryStage)
+        value = applyCurveNormalization (value, prepared.stages[4]);
+    if (p.normalizeTC)
+        value = applyCurveNormalization (value, prepared.finalCurve);
+    return std::isfinite (value) ? value : x;
+}
+
+template <typename Function>
+inline std::pair<double, double> estimateTransferCurveRange (Function&& function,
+                                                              const std::array<double, 10>& boundaries = {},
+                                                              size_t boundaryCount = 0,
+                                                              bool* allFinite = nullptr)
+{
+    constexpr int sampleIntervals = 1024;
+    constexpr int refinementSteps = 12;
+    std::array<double, sampleIntervals + 1> values {};
+    auto minimum = std::numeric_limits<double>::infinity();
+    auto maximum = -std::numeric_limits<double>::infinity();
+    auto finite = true;
+    auto include = [&] (double value)
+    {
+        if (! std::isfinite (value))
+        {
+            finite = false;
+            return;
+        }
+        minimum = std::min (minimum, value);
+        maximum = std::max (maximum, value);
+    };
+
+    for (int i = 0; i <= sampleIntervals; ++i)
+    {
+        const auto x = -1.0 + 2.0 * static_cast<double> (i) / sampleIntervals;
+        values[static_cast<size_t> (i)] = function (x);
+        include (values[static_cast<size_t> (i)]);
+    }
+    for (size_t i = 0; i < boundaryCount; ++i)
+        if (boundaries[i] >= -1.0 && boundaries[i] <= 1.0)
+            include (function (boundaries[i]));
+
+    constexpr auto goldenRatio = 0.6180339887498948482;
+    for (int i = 1; i < sampleIntervals; ++i)
+    {
+        const auto index = static_cast<size_t> (i);
+        const auto isMinimum = values[index] <= values[index - 1]
+                            && values[index] <= values[index + 1];
+        const auto isMaximum = values[index] >= values[index - 1]
+                            && values[index] >= values[index + 1];
+        if (! isMinimum && ! isMaximum)
+            continue;
+
+        auto left = -1.0 + 2.0 * static_cast<double> (i - 1) / sampleIntervals;
+        auto right = -1.0 + 2.0 * static_cast<double> (i + 1) / sampleIntervals;
+        auto x1 = right - goldenRatio * (right - left);
+        auto x2 = left + goldenRatio * (right - left);
+        auto y1 = function (x1);
+        auto y2 = function (x2);
+        for (int step = 0; step < refinementSteps; ++step)
+        {
+            const auto moveLeft = isMinimum ? y1 < y2 : y1 > y2;
+            if (moveLeft)
+            {
+                right = x2;
+                x2 = x1;
+                y2 = y1;
+                x1 = right - goldenRatio * (right - left);
+                y1 = function (x1);
+            }
+            else
+            {
+                left = x1;
+                x1 = x2;
+                y1 = y2;
+                x2 = left + goldenRatio * (right - left);
+                y2 = function (x2);
+            }
+        }
+        include (isMinimum ? std::min (y1, y2) : std::max (y1, y2));
+    }
+
+    if (! std::isfinite (minimum) || ! std::isfinite (maximum))
+    {
+        if (allFinite != nullptr)
+            *allFinite = false;
+        return { 0.0, 0.0 };
+    }
+    if (allFinite != nullptr)
+        *allFinite = finite;
+    return { minimum, maximum };
+}
+
+inline CurveAffineNormalization makeCurveAffineNormalization (double minimum, double maximum)
+{
+    const auto span = maximum - minimum;
+    const auto tolerance = 1.0e-12 * std::max ({ 1.0, std::abs (minimum), std::abs (maximum) });
+    if (! std::isfinite (span) || span <= tolerance)
+        return {};
+    const auto scale = 2.0 / span;
+    const auto offset = -1.0 - scale * minimum;
+    if (! std::isfinite (scale) || ! std::isfinite (offset))
+        return {};
+    return { scale, offset };
+}
+
+inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters& p,
+                                                    uint64_t generation = 0)
+{
+    PreparedTransferCurve prepared;
+    prepared.parameters = p;
+    prepared.generation = generation;
+
+    std::array<double, 10> boundaries {};
+    size_t boundaryCount = 0;
+    if (p.linearMode == LinearCurveMode::twoSegment)
+    {
+        if (p.linearPosition > -1.0 && p.linearPosition < 1.0)
+            boundaries[boundaryCount++] = p.linearPosition;
+    }
+    else
+    {
+        const auto segments = std::clamp (p.linearSegments, 3, 8);
+        for (int i = 1; i < segments; ++i)
+            boundaries[boundaryCount++] = -1.0 + 2.0 * i / segments;
+    }
+
+    auto allFinite = true;
+    const auto linearRange = estimateTransferCurveRange (
+        [&] (double x) { return evaluateLinearStage (x, p); }, boundaries, boundaryCount,
+        &allFinite);
+    prepared.normalizationDiagnostic |= ! allFinite;
+    prepared.stages[0] = makeCurveAffineNormalization (linearRange.first, linearRange.second);
+
+    std::array<double, 10> zeroBoundary {};
+    zeroBoundary[0] = 0.0;
+    const auto expRange = estimateTransferCurveRange (
+        [&] (double x) { return evaluateExponentialLogStage (x, p); }, zeroBoundary, 1,
+        &allFinite);
+    prepared.normalizationDiagnostic |= ! allFinite;
+    prepared.stages[1] = makeCurveAffineNormalization (expRange.first, expRange.second);
+
+    const auto polynomialRange = estimateTransferCurveRange (
+        [&] (double x) { return evaluatePolynomialStage (x, p); }, {}, 0, &allFinite);
+    prepared.normalizationDiagnostic |= ! allFinite;
+    prepared.stages[2] = makeCurveAffineNormalization (polynomialRange.first,
+                                                        polynomialRange.second);
+    const auto sinusoidRange = estimateTransferCurveRange (
+        [&] (double x) { return evaluateSinusoidStage (x, p); }, {}, 0, &allFinite);
+    prepared.normalizationDiagnostic |= ! allFinite;
+    prepared.stages[3] = makeCurveAffineNormalization (sinusoidRange.first,
+                                                        sinusoidRange.second);
+    std::array<double, 10> clipBoundaries {};
+    const auto clipThreshold = 1.0 - 0.95 * std::clamp (p.threshold, 0.0, 1.0);
+    clipBoundaries[0] = -clipThreshold;
+    clipBoundaries[1] = clipThreshold;
+    const auto clipRange = estimateTransferCurveRange (
+        [&] (double x) { return evaluateClippingStage (x, p); }, clipBoundaries, 2,
+        &allFinite);
+    prepared.normalizationDiagnostic |= ! allFinite;
+    prepared.stages[4] = makeCurveAffineNormalization (clipRange.first, clipRange.second);
+
+    const auto combinedRange = estimateTransferCurveRange (
+        [&] (double x)
+        {
+            auto value = evaluateLinearStage (x, p);
+            if (p.normalizeEveryStage) value = applyCurveNormalization (value, prepared.stages[0]);
+            value = evaluateExponentialLogStage (value, p);
+            if (p.normalizeEveryStage) value = applyCurveNormalization (value, prepared.stages[1]);
+            value = evaluatePolynomialStage (value, p);
+            if (p.normalizeEveryStage) value = applyCurveNormalization (value, prepared.stages[2]);
+            value = evaluateSinusoidStage (value, p);
+            if (p.normalizeEveryStage) value = applyCurveNormalization (value, prepared.stages[3]);
+            value = evaluateClippingStage (value, p);
+            if (p.normalizeEveryStage) value = applyCurveNormalization (value, prepared.stages[4]);
+            return value;
+        }, boundaries, boundaryCount, &allFinite);
+    prepared.normalizationDiagnostic |= ! allFinite;
+    prepared.finalCurve = makeCurveAffineNormalization (combinedRange.first,
+                                                        combinedRange.second);
+    if (! std::isfinite (prepared.finalCurve.scale) || ! std::isfinite (prepared.finalCurve.offset))
+    {
+        prepared.finalCurve = {};
+        prepared.normalizationDiagnostic = true;
+    }
+    return prepared;
+}
+
+template <typename Function>
+inline double calculateTransferCurveGainUsing (const TransferCurveParameters& p,
+                                                Function&& evaluate)
 {
     if (! p.rmsNormalize)
         return 1.0;
@@ -187,7 +438,7 @@ inline double calculateTransferCurveGain (const TransferCurveParameters& p)
             randomState ^= randomState << 5;
             const auto unit = static_cast<double> (randomState >> 8) * inverseUInt24Max;
             const auto dry = amplitude * (2.0 * unit - 1.0);
-            const auto wet = evaluateTransferCurve (dry, p);
+            const auto wet = evaluate (dry);
             dryEnergy += dry * dry;
             wetEnergy += wet * wet;
             ++sampleCount;
@@ -203,4 +454,15 @@ inline double calculateTransferCurveGain (const TransferCurveParameters& p)
     const auto safeWetRms = std::max (wetRms, minimumWetRms);
     const auto gain = dryRms / safeWetRms;
     return std::isfinite (gain) ? std::clamp (gain, 0.0, maximumGain) : 1.0;
+}
+
+inline double calculateTransferCurveGain (const TransferCurveParameters& p)
+{
+    return calculateTransferCurveGainUsing (p, [&] (double x) { return evaluateTransferCurve (x, p); });
+}
+
+inline double calculateTransferCurveGain (const PreparedTransferCurve& prepared)
+{
+    return calculateTransferCurveGainUsing (prepared.parameters,
+        [&] (double x) { return evaluatePreparedTransferCurve (x, prepared); });
 }

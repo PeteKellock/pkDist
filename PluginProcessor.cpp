@@ -13,6 +13,7 @@ constexpr std::array<const char*, 15> curveParameterIDs
       "expLogMix" };
 constexpr std::array<const char*, 4> linearParameterIDs
     { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
+constexpr size_t preparedMailboxSize = 45;
 
 bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -38,7 +39,9 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
         && a.linearSegments == b.linearSegments
         && sameFloat (a.linearMaxDeviation, b.linearMaxDeviation)
         && a.linearRandomFractions == b.linearRandomFractions
-        && a.rmsNormalize == b.rmsNormalize;
+        && a.rmsNormalize == b.rmsNormalize
+        && a.normalizeTC == b.normalizeTC
+        && a.normalizeEveryStage == b.normalizeEveryStage;
 }
 
 std::array<float, 26> getCurveValues (const TransferCurveParameters& p)
@@ -58,6 +61,20 @@ std::array<float, 26> getCurveValues (const TransferCurveParameters& p)
     return values;
 }
 
+uint64_t packDouble (double value) noexcept
+{
+    uint64_t bits = 0;
+    std::memcpy (&bits, &value, sizeof (bits));
+    return bits;
+}
+
+double unpackDouble (uint64_t bits) noexcept
+{
+    double value = 0.0;
+    std::memcpy (&value, &bits, sizeof (value));
+    return value;
+}
+
 }
 
 PkDistAudioProcessor::PkDistAudioProcessor()
@@ -71,6 +88,8 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     rmsNormalizeParameter = parameters.getRawParameterValue ("rmsNormalize");
     removeDcParameter = parameters.getRawParameterValue ("removeDc");
     oversamplingParameter = parameters.getRawParameterValue ("oversampling4x");
+    normalizeTCParameter = parameters.getRawParameterValue ("normalizeTC");
+    normalizeEveryStageParameter = parameters.getRawParameterValue ("normalizeEveryStage");
 
     for (size_t i = 0; i < curveParameterIDs.size(); ++i)
         curveParameters[i] = parameters.getRawParameterValue (curveParameterIDs[i]);
@@ -82,6 +101,9 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     }
     for (auto& fraction : randomFractions)
         fraction.store (2.0f * randomGenerator.nextFloat() - 1.0f, std::memory_order_relaxed);
+
+    auto initialSnapshot = prepareTransferCurve (getTransferCurveParameters());
+    publishPreparedSnapshot (initialSnapshot);
 
     startThread();
 }
@@ -145,6 +167,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
         juce::ParameterID { "removeDc", 1 }, "Remove DC Offset", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "oversampling4x", 1 }, "Oversampling 4×", false));
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "normalizeTC", 1 }, "Normalize TC", false));
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "normalizeEveryStage", 1 }, "Normalize Every Stage", false));
     return layout;
 }
 
@@ -153,6 +179,7 @@ void PkDistAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     hostSampleRate = sampleRate;
     PkDistDspTargets initialTargets;
     initialTargets.curve = getTransferCurveParameters();
+    initialTargets.preparedCurve = getPreparedTransferCurve();
     initialTargets.amount = amountParameter->load();
     initialTargets.dcMix = removeDcParameter->load();
     initialTargets.oversamplingEnabled = oversamplingParameter->load() >= 0.5f;
@@ -182,26 +209,23 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     juce::ignoreUnused (midiMessages);
     juce::ScopedNoDenormals noDenormals;
 
-    const auto snapshot = getTransferCurveParameters();
-    if (! hasSubmittedSnapshot || ! sameCurveParameters (snapshot, lastSubmittedSnapshot))
-    {
-        publishNormalizationSnapshot (snapshot);
-        lastSubmittedSnapshot = snapshot;
-        hasSubmittedSnapshot = true;
-    }
+    const auto rawSnapshot = getTransferCurveParameters();
+    const auto preparedSnapshot = getPreparedTransferCurve();
 
     auto normalizationTarget = 1.0f;
-    if (snapshot.rmsNormalize)
+    if (rawSnapshot.rmsNormalize)
     {
         const auto resultSequence = computedNormalizationSequence.load (std::memory_order_acquire);
-        if (resultSequence != 0 && resultSequence == lastSubmittedSequence)
+        if (resultSequence != 0
+            && resultSequence == lastSubmittedSequence.load (std::memory_order_acquire))
             normalizationTarget = computedNormalizationGain.load (std::memory_order_relaxed);
         else
             normalizationTarget = dspKernel.getNormalizationGainTarget();
     }
 
     PkDistDspTargets targets;
-    targets.curve = snapshot;
+    targets.curve = rawSnapshot;
+    targets.preparedCurve = preparedSnapshot;
     targets.amount = amountParameter->load (std::memory_order_relaxed);
     targets.normalizationGain = normalizationTarget;
     targets.dcMix = removeDcParameter->load (std::memory_order_relaxed);
@@ -256,7 +280,16 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
     for (size_t i = 0; i < fractions.size(); ++i)
         p.linearRandomFractions[i] = fractions[i];
     p.rmsNormalize = rmsNormalizeParameter->load (std::memory_order_relaxed) >= 0.5f;
+    p.normalizeTC = normalizeTCParameter->load (std::memory_order_relaxed) >= 0.5f;
+    p.normalizeEveryStage = normalizeEveryStageParameter->load (std::memory_order_relaxed) >= 0.5f;
     return p;
+}
+
+PreparedTransferCurve PkDistAudioProcessor::getPreparedTransferCurve() const noexcept
+{
+    PreparedTransferCurve snapshot;
+    readPreparedSnapshot (snapshot);
+    return snapshot;
 }
 
 void PkDistAudioProcessor::setLinearCurveMode (LinearCurveMode mode) noexcept
@@ -378,8 +411,10 @@ void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurvePara
     normalizationMailboxRmsEnabled.store (p.rmsNormalize, std::memory_order_seq_cst);
     normalizationMailboxLinearRandomMode.store (
         p.linearMode == LinearCurveMode::random, std::memory_order_seq_cst);
+    normalizationMailboxTCEnabled.store (p.normalizeTC, std::memory_order_seq_cst);
+    normalizationMailboxEveryStageEnabled.store (p.normalizeEveryStage, std::memory_order_seq_cst);
     const auto evenSequence = oddSequence + 1;
-    lastSubmittedSequence = evenSequence;
+    lastSubmittedSequence.store (evenSequence, std::memory_order_release);
     mailboxSequence.store (evenSequence, std::memory_order_seq_cst);
 }
 
@@ -395,6 +430,9 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
         values[i] = normalizationMailbox[i].load (std::memory_order_seq_cst);
     const auto rmsEnabled = normalizationMailboxRmsEnabled.load (std::memory_order_seq_cst);
     const auto randomMode = normalizationMailboxLinearRandomMode.load (std::memory_order_seq_cst);
+    const auto normalizeTC = normalizationMailboxTCEnabled.load (std::memory_order_seq_cst);
+    const auto normalizeEveryStage = normalizationMailboxEveryStageEnabled.load (
+        std::memory_order_seq_cst);
     const auto after = mailboxSequence.load (std::memory_order_seq_cst);
     if (before != after || (after & 1u) != 0)
         return false;
@@ -422,14 +460,102 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
         p.linearRandomFractions[i] = values[19 + i];
     p.linearMode = randomMode ? LinearCurveMode::random : LinearCurveMode::twoSegment;
     p.rmsNormalize = rmsEnabled;
+    p.normalizeTC = normalizeTC;
+    p.normalizeEveryStage = normalizeEveryStage;
     sequence = after;
     return true;
+}
+
+void PkDistAudioProcessor::publishPreparedSnapshot (const PreparedTransferCurve& snapshot) noexcept
+{
+    auto sequence = preparedMailboxSequence.load (std::memory_order_relaxed);
+    preparedMailboxSequence.store (sequence + 1, std::memory_order_release);
+    std::array<uint64_t, preparedMailboxSize> values {};
+    const auto curveValues = getCurveValues (snapshot.parameters);
+    for (size_t i = 0; i < curveValues.size(); ++i)
+        values[i] = packDouble (curveValues[i]);
+    size_t index = curveValues.size();
+    for (const auto& stage : snapshot.stages)
+    {
+        values[index++] = packDouble (stage.scale);
+        values[index++] = packDouble (stage.offset);
+    }
+    values[index++] = packDouble (snapshot.finalCurve.scale);
+    values[index++] = packDouble (snapshot.finalCurve.offset);
+    values[index++] = packDouble (snapshot.rmsGain);
+    values[index++] = snapshot.parameters.normalizeTC ? 1u : 0u;
+    values[index++] = snapshot.parameters.normalizeEveryStage ? 1u : 0u;
+    values[index++] = snapshot.parameters.rmsNormalize ? 1u : 0u;
+    values[index++] = snapshot.parameters.linearMode == LinearCurveMode::random ? 1u : 0u;
+    values[index++] = snapshot.normalizationDiagnostic ? 1u : 0u;
+    values[index++] = snapshot.generation;
+    for (size_t i = 0; i < values.size(); ++i)
+        preparedMailbox[i].store (values[i], std::memory_order_relaxed);
+    preparedMailboxSequence.store (sequence + 2, std::memory_order_release);
+}
+
+bool PkDistAudioProcessor::readPreparedSnapshot (PreparedTransferCurve& snapshot) const noexcept
+{
+    std::array<uint64_t, preparedMailboxSize> values {};
+    for (int attempt = 0; attempt < 8; ++attempt)
+    {
+        const auto before = preparedMailboxSequence.load (std::memory_order_acquire);
+        if (before == 0 || (before & 1u) != 0)
+            continue;
+        for (size_t i = 0; i < values.size(); ++i)
+            values[i] = preparedMailbox[i].load (std::memory_order_relaxed);
+        if (before != preparedMailboxSequence.load (std::memory_order_acquire))
+            continue;
+
+        auto& p = snapshot.parameters;
+        p.a1 = unpackDouble (values[0]);
+        p.a2 = unpackDouble (values[1]);
+        p.a3 = unpackDouble (values[2]);
+        p.a4 = unpackDouble (values[3]);
+        p.a5 = unpackDouble (values[4]);
+        p.depth = unpackDouble (values[5]);
+        p.frequency = unpackDouble (values[6]);
+        p.phaseDegrees = unpackDouble (values[7]);
+        p.clippingAmount = unpackDouble (values[8]);
+        p.threshold = unpackDouble (values[9]);
+        p.singleCurve = unpackDouble (values[10]);
+        p.splitCurve = unpackDouble (values[11]);
+        p.upperHalfReversal = unpackDouble (values[12]);
+        p.lowerHalfReversal = unpackDouble (values[13]);
+        p.expLogMix = unpackDouble (values[14]);
+        p.linearPosition = unpackDouble (values[15]);
+        p.linearDeviation = unpackDouble (values[16]);
+        p.linearSegments = juce::roundToInt (unpackDouble (values[17]));
+        p.linearMaxDeviation = unpackDouble (values[18]);
+        for (size_t i = 0; i < p.linearRandomFractions.size(); ++i)
+            p.linearRandomFractions[i] = unpackDouble (values[19 + i]);
+        auto index = size_t { 26 };
+        for (auto& stage : snapshot.stages)
+        {
+            stage.scale = unpackDouble (values[index++]);
+            stage.offset = unpackDouble (values[index++]);
+        }
+        snapshot.finalCurve.scale = unpackDouble (values[index++]);
+        snapshot.finalCurve.offset = unpackDouble (values[index++]);
+        snapshot.rmsGain = unpackDouble (values[index++]);
+        snapshot.parameters.normalizeTC = values[index++] != 0;
+        snapshot.parameters.normalizeEveryStage = values[index++] != 0;
+        snapshot.parameters.rmsNormalize = values[index++] != 0;
+        snapshot.parameters.linearMode = values[index++] != 0
+            ? LinearCurveMode::random : LinearCurveMode::twoSegment;
+        snapshot.normalizationDiagnostic = values[index++] != 0;
+        snapshot.generation = values[index];
+        return true;
+    }
+    return false;
 }
 
 void PkDistAudioProcessor::run()
 {
     auto lastCalculatedSequence = uint64_t { 0 };
     auto nextRandomGeneration = std::chrono::steady_clock::time_point::min();
+    auto hasRequestedSnapshot = false;
+    TransferCurveParameters lastRequestedSnapshot;
 
     while (! threadShouldExit())
     {
@@ -460,16 +586,40 @@ void PkDistAudioProcessor::run()
             }
         }
 
+        const auto requestedSnapshot = getTransferCurveParameters();
+        if (! hasRequestedSnapshot || ! sameCurveParameters (requestedSnapshot, lastRequestedSnapshot))
+        {
+            publishNormalizationSnapshot (requestedSnapshot);
+            lastRequestedSnapshot = requestedSnapshot;
+            hasRequestedSnapshot = true;
+        }
+
         TransferCurveParameters snapshot;
         uint64_t sequence = 0;
         if (! readNormalizationSnapshot (snapshot, sequence) || sequence == lastCalculatedSequence)
             continue;
 
-        const auto gain = calculateTransferCurveGain (snapshot);
-        if (mailboxSequence.load (std::memory_order_seq_cst) == sequence)
+        auto prepared = PreparedTransferCurve {};
+        if (snapshot.normalizeTC || snapshot.normalizeEveryStage)
+            prepared = prepareTransferCurve (snapshot, sequence);
+        else
+        {
+            prepared.parameters = snapshot;
+            prepared.generation = sequence;
+        }
+
+        const auto gain = snapshot.rmsNormalize
+            ? ((snapshot.normalizeTC || snapshot.normalizeEveryStage)
+                   ? calculateTransferCurveGain (prepared)
+                   : calculateTransferCurveGain (snapshot))
+            : 1.0;
+        prepared.rmsGain = gain;
+        if (mailboxSequence.load (std::memory_order_seq_cst) == sequence
+            && sameCurveParameters (snapshot, getTransferCurveParameters()))
         {
             computedNormalizationGain.store (static_cast<float> (gain), std::memory_order_relaxed);
             computedNormalizationSequence.store (sequence, std::memory_order_release);
+            publishPreparedSnapshot (prepared);
             lastCalculatedSequence = sequence;
         }
     }

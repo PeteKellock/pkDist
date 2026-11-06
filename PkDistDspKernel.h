@@ -10,6 +10,7 @@
 struct PkDistDspTargets
 {
     TransferCurveParameters curve;
+    PreparedTransferCurve preparedCurve;
     float amount = 0.0f;
     float normalizationGain = 1.0f;
     float dcMix = 0.0f;
@@ -33,6 +34,8 @@ public:
 
 private:
     static std::array<float, 15> getCurveValues (const TransferCurveParameters& parameters);
+    void updatePreparedTarget (const PreparedTransferCurve& snapshot) noexcept;
+    void beginPreparedTransition (const PreparedTransferCurve& snapshot) noexcept;
 
     std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 15> smoothedCurveParameters;
     std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 15> oversampledCurveSmoothers;
@@ -40,6 +43,15 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedNormalizationGain;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedDcMix;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> oversamplingMix;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> curveTransitionMix;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> oversampledCurveTransitionMix;
+    PreparedTransferCurve currentPreparedCurve;
+    PreparedTransferCurve transitionFromCurve;
+    PreparedTransferCurve transitionToCurve;
+    PreparedTransferCurve pendingPreparedCurve;
+    bool hasPreparedCurve = false;
+    bool transitioningCurve = false;
+    bool hasPendingPreparedCurve = false;
 
     juce::dsp::Oversampling<float> oversampler { 2, 2,
         juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true };

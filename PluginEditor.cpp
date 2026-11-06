@@ -67,7 +67,9 @@ bool sameParameters (const TransferCurveParameters& a, const TransferCurveParame
         && a.linearSegments == b.linearSegments
         && sameFloat (a.linearMaxDeviation, b.linearMaxDeviation)
         && a.linearRandomFractions == b.linearRandomFractions
-        && a.rmsNormalize == b.rmsNormalize;
+        && a.rmsNormalize == b.rmsNormalize
+        && a.normalizeTC == b.normalizeTC
+        && a.normalizeEveryStage == b.normalizeEveryStage;
 }
 
 bool sameFloat (float a, float b)
@@ -272,7 +274,8 @@ void TransferCurveDisplay::timerCallback()
     if (onTimerTick)
         onTimerTick();
 
-    const auto parameters = processor.getTransferCurveParameters();
+    const auto prepared = processor.getPreparedTransferCurve();
+    const auto& parameters = prepared.parameters;
     const auto amount = processor.parameters.getRawParameterValue ("amount")->load();
     const auto dcMix = processor.parameters.getRawParameterValue ("removeDc")->load();
     const auto oversamplingEnabled = processor.parameters.getRawParameterValue ("oversampling4x")->load() >= 0.5f;
@@ -298,25 +301,17 @@ void TransferCurveDisplay::timerCallback()
     lastOversamplingEnabled = oversamplingEnabled;
     lastSampleRate = sampleRate;
     hasParameters = true;
-    if (! hasGainParameters || ! sameParameters (parameters, lastGainParameters))
-    {
-        lastCalculatedGain = calculateTransferCurveGain (parameters);
-        lastGainParameters = parameters;
-        hasGainParameters = true;
-    }
-    const auto gain = lastCalculatedGain;
-
     for (size_t i = 0; i < pointCount; ++i)
     {
         const auto proportion = static_cast<double> (i) / static_cast<double> (pointCount - 1);
         const auto x = -1.0 + 2.0 * proportion;
-        curveValues[i] = static_cast<float> (gain * evaluateTransferCurve (x, parameters));
+        curveValues[i] = static_cast<float> (evaluatePreparedTransferCurve (x, prepared));
     }
 
     SineResponseRequest request;
     request.generation = ++requestedGeneration;
     request.sampleRate = sampleRate;
-    request.curve = parameters;
+    request.preparedCurve = prepared;
     request.amount = amount;
     request.dcMix = dcMix;
     request.oversamplingEnabled = oversamplingEnabled;
@@ -564,14 +559,26 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     addAndMakeVisible (oversamplingToggle);
     oversamplingAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         pluginProcessor.parameters, "oversampling4x", oversamplingToggle);
+    normalizeTCToggle.setButtonText ("Normalize TC");
+    addAndMakeVisible (normalizeTCToggle);
+    normalizeTCAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        pluginProcessor.parameters, "normalizeTC", normalizeTCToggle);
+    normalizeEveryStageToggle.setButtonText ("Normalize Every Stage");
+    addAndMakeVisible (normalizeEveryStageToggle);
+    normalizeEveryStageAttachment = std::make_unique<
+        juce::AudioProcessorValueTreeState::ButtonAttachment> (
+            pluginProcessor.parameters, "normalizeEveryStage", normalizeEveryStageToggle);
     dspLoadLabel.setText ("DSP Load: 0.0%", juce::dontSendNotification);
     dspLoadLabel.setJustificationType (juce::Justification::centredLeft);
     dspLoadLabel.setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
     addAndMakeVisible (dspLoadLabel);
     graphDisplay.onTimerTick = [this]
     {
-        dspLoadLabel.setText ("DSP Load: " + juce::String (pluginProcessor.getDspLoad(), 1) + "%",
-                              juce::dontSendNotification);
+        const auto prepared = pluginProcessor.getPreparedTransferCurve();
+        dspLoadLabel.setText (prepared.normalizationDiagnostic
+            ? "TC normalization fallback"
+            : "DSP Load: " + juce::String (pluginProcessor.getDspLoad(), 1) + "%",
+            juce::dontSendNotification);
     };
     resetButton.onClick = [this]
     {
@@ -835,10 +842,12 @@ void PkDistAudioProcessorEditor::resized()
             juce::GlyphArrangement::getStringWidth (toggleFont, toggle.getButtonText())
             + labelSwitchGap + switchWidth + ui (4.0f));
     };
-    const auto firstColumnWidth = juce::jmax (toggleWidth (rmsToggle), toggleWidth (oversamplingToggle));
+    const auto firstColumnWidth = juce::jmax (toggleWidth (normalizeTCToggle),
+        juce::jmax (toggleWidth (rmsToggle), toggleWidth (oversamplingToggle)));
     const auto secondColumnWidth = juce::jmax (
-        toggleWidth (dcToggle), juce::roundToInt (juce::GlyphArrangement::getStringWidth (
-            toggleFont, "DSP Load: 100.0%")) + ui (4));
+        toggleWidth (normalizeEveryStageToggle),
+        juce::jmax (toggleWidth (dcToggle), juce::roundToInt (
+            juce::GlyphArrangement::getStringWidth (toggleFont, "DSP Load: 100.0%")) + ui (4)));
     const auto optionsColumnGap = ui (24);
     const auto buttonColumnWidth = ui (180);
     const auto buttonStartGap = ui (28);
@@ -852,6 +861,9 @@ void PkDistAudioProcessorEditor::resized()
     const auto secondRowY = toggleY + ui (40);
     oversamplingToggle.setBounds (optionsArea.getX(), secondRowY, firstColumnWidth, ui (38));
     dspLoadLabel.setBounds (secondColumnX, secondRowY, secondColumnWidth, ui (38));
+    const auto thirdRowY = toggleY + 2 * ui (40);
+    normalizeTCToggle.setBounds (optionsArea.getX(), thirdRowY, firstColumnWidth, ui (38));
+    normalizeEveryStageToggle.setBounds (secondColumnX, thirdRowY, secondColumnWidth, ui (38));
 
     const auto buttonHeight = (optionsArea.getHeight() - ui (8)) / 2;
     resetButton.setBounds (buttonsX, optionsArea.getY(), buttonColumnWidth, buttonHeight);

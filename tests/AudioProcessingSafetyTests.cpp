@@ -185,6 +185,16 @@ int main()
     }
 
     PkDistAudioProcessor uiProcessor;
+    for (const auto* id : { "normalizeTC", "normalizeEveryStage" })
+        if (uiProcessor.parameters.getParameter (id) == nullptr)
+        {
+            std::cerr << "Missing transfer-curve normalization switch: " << id << '\n';
+            return 49;
+        }
+    if (uiProcessor.getTransferCurveParameters().normalizeTC
+        || uiProcessor.getTransferCurveParameters().normalizeEveryStage)
+        return 50;
+
     auto* frequencyParameter = uiProcessor.parameters.getParameter ("frequency");
     if (std::abs (frequencyParameter->convertFrom0to1 (0.0f) - 0.1f) > 1.0e-6f
         || std::abs (frequencyParameter->convertFrom0to1 (1.0f / 3.0f) - 1.0f) > 1.0e-5f
@@ -257,6 +267,83 @@ int main()
         auto* parameter = uiProcessor.parameters.getParameter (id);
         parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
     };
+
+    const auto waitForPrepared = [&uiProcessor] (const auto& predicate)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (3);
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            const auto prepared = uiProcessor.getPreparedTransferCurve();
+            if (predicate (prepared))
+                return true;
+            std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        }
+        return false;
+    };
+    setHostFloat ("normalizeTC", 1.0f);
+    if (! waitForPrepared ([] (const auto& p) { return p.parameters.normalizeTC
+                                                && ! p.parameters.normalizeEveryStage; }))
+        return 51;
+    setHostFloat ("normalizeTC", 0.0f);
+    setHostFloat ("normalizeEveryStage", 1.0f);
+    if (! waitForPrepared ([] (const auto& p) { return ! p.parameters.normalizeTC
+                                                && p.parameters.normalizeEveryStage; }))
+        return 52;
+    setHostFloat ("normalizeTC", 1.0f);
+
+    for (int step = 0; step < 18; ++step)
+    {
+        setHostFloat ("a2", -0.8f + static_cast<float> (step) * 0.07f);
+        setHostFloat ("frequency", 70.0f + static_cast<float> (step));
+    }
+    setHostFloat ("a2", -0.73f);
+    setHostFloat ("frequency", 98.5f);
+    setHostFloat ("linearSegments", 8.0f);
+    setHostFloat ("linearMaxDeviation", 0.91f);
+    if (! waitForPrepared ([&] (const auto& p)
+        {
+            const auto latest = uiProcessor.getTransferCurveParameters();
+            return p.parameters.normalizeTC && p.parameters.normalizeEveryStage
+                && p.parameters.linearMode == LinearCurveMode::random
+                && p.parameters.linearSegments == 8
+                && std::abs (p.parameters.linearMaxDeviation - 0.91) < 1.0e-6
+                && std::abs (p.parameters.frequency - 98.5) < 1.0e-4
+                && std::abs (p.parameters.a2 + 0.73) < 1.0e-6
+                && p.parameters.linearRandomFractions == latest.linearRandomFractions;
+        }))
+    {
+        std::cerr << "Rapid normalized-curve changes did not coalesce to the final snapshot.\n";
+        return 53;
+    }
+
+    juce::MemoryBlock savedNormalizationState;
+    uiProcessor.getStateInformation (savedNormalizationState);
+    PkDistAudioProcessor restoredNormalizationProcessor;
+    restoredNormalizationProcessor.setStateInformation (savedNormalizationState.getData(),
+        static_cast<int> (savedNormalizationState.getSize()));
+    auto restoredNormalization = restoredNormalizationProcessor.getTransferCurveParameters();
+    if (! restoredNormalization.normalizeTC || ! restoredNormalization.normalizeEveryStage)
+        return 54;
+
+    auto oldState = uiProcessor.parameters.copyState();
+    for (int i = oldState.getNumChildren() - 1; i >= 0; --i)
+    {
+        const auto id = oldState.getChild (i).getProperty ("id").toString();
+        if (id == "normalizeTC" || id == "normalizeEveryStage")
+            oldState.removeChild (i, nullptr);
+    }
+    juce::MemoryBlock legacyState;
+    const auto legacyXml = oldState.createXml();
+    juce::AudioProcessor::copyXmlToBinary (*legacyXml, legacyState);
+    PkDistAudioProcessor legacyProcessor;
+    legacyProcessor.setStateInformation (legacyState.getData(),
+        static_cast<int> (legacyState.getSize()));
+    if (legacyProcessor.getTransferCurveParameters().normalizeTC
+        || legacyProcessor.getTransferCurveParameters().normalizeEveryStage)
+    {
+        std::cerr << "Missing normalization switches in older state did not default off.\n";
+        return 55;
+    }
 
     auto* amountValue = findEditableValue ("amountValue");
     auto* frequencyValue = findEditableValue ("frequency");
@@ -435,6 +522,7 @@ int main()
         || std::abs (resetCurve.linearPosition) > 1.0e-6
         || std::abs (resetCurve.linearDeviation) > 1.0e-6
         || resetCurve.linearSegments != 3 || std::abs (resetCurve.linearMaxDeviation) > 1.0e-6
+        || ! resetCurve.normalizeTC || ! resetCurve.normalizeEveryStage
         || std::any_of (resetCurve.linearRandomFractions.begin(),
                         resetCurve.linearRandomFractions.end(), [] (double value) { return value != 0.0; }))
     {
@@ -456,7 +544,8 @@ int main()
         || randomizedCurve.linearPosition < -1.0 || randomizedCurve.linearPosition > 1.0
         || randomizedCurve.linearDeviation < -1.0 || randomizedCurve.linearDeviation > 1.0
         || randomizedCurve.linearSegments < 3 || randomizedCurve.linearSegments > 8
-        || randomizedCurve.linearMaxDeviation < 0.0 || randomizedCurve.linearMaxDeviation > 1.0)
+        || randomizedCurve.linearMaxDeviation < 0.0 || randomizedCurve.linearMaxDeviation > 1.0
+        || ! randomizedCurve.normalizeTC || ! randomizedCurve.normalizeEveryStage)
     {
         std::cerr << "Randomize did not randomize Linear controls and select random mode.\n";
         return 14;

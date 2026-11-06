@@ -49,15 +49,12 @@ private:
     std::array<float, pointCount> curveValues {};
     std::array<float, pointCount> waveformValues {};
     TransferCurveParameters lastParameters;
-    TransferCurveParameters lastGainParameters;
-    double lastCalculatedGain = 1.0;
     float lastAmount = 0.0f;
     float lastDcMix = 0.0f;
     double lastSampleRate = 0.0;
     bool lastOversamplingEnabled = false;
     uint64_t requestedGeneration = 0;
     bool hasParameters = false;
-    bool hasGainParameters = false;
     SineResponseWorker sineResponseWorker;
 };
 
@@ -197,6 +194,8 @@ private:
     juce::ToggleButton rmsToggle;
     juce::ToggleButton dcToggle;
     juce::ToggleButton oversamplingToggle;
+    juce::ToggleButton normalizeTCToggle;
+    juce::ToggleButton normalizeEveryStageToggle;
     juce::Label dspLoadLabel;
     juce::TextButton resetButton { "Reset" };
     juce::TextButton randomizeButton { "Randomize" };
@@ -205,6 +204,8 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> rmsAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> dcAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oversamplingAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> normalizeTCAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> normalizeEveryStageAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PkDistAudioProcessorEditor)
 };
