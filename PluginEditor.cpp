@@ -2,7 +2,9 @@
 #include "BuildTimestamp.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace
@@ -76,6 +78,54 @@ bool sameFloat (float a, float b)
 bool sameDouble (double a, double b)
 {
     return std::memcmp (&a, &b, sizeof (double)) == 0;
+}
+
+bool parseDisplayedValue (juce::String text, bool isPercent, double& value)
+{
+    text = text.trim();
+    if (isPercent)
+    {
+        const auto lowerText = text.toLowerCase();
+        if (lowerText.endsWith ("log") || lowerText.endsWith ("exp"))
+            text = text.substring (0, text.length() - 3).trim();
+        if (text.endsWith ("%"))
+            text = text.dropLastCharacters (1).trim();
+    }
+
+    const auto input = text.toStdString();
+    const auto* start = input.c_str();
+    char* end = nullptr;
+    const auto parsed = std::strtod (start, &end);
+    if (end == start || ! std::isfinite (parsed))
+        return false;
+
+    while (*end != '\0' && std::isspace (static_cast<unsigned char> (*end)))
+        ++end;
+    if (*end != '\0')
+        return false;
+
+    value = isPercent ? parsed / 100.0 : parsed;
+    return std::isfinite (value);
+}
+
+void makeValueLabelEditable (EditableValueLabel& label, juce::Slider& slider,
+                             bool isPercent, std::function<void()> refreshDisplay)
+{
+    label.setEditable (true, false, false);
+    label.onCommit = [&slider, isPercent, refreshDisplay] (const juce::String& text)
+    {
+        double enteredValue = 0.0;
+        if (! parseDisplayedValue (text, isPercent, enteredValue))
+        {
+            refreshDisplay();
+            return;
+        }
+
+        const auto boundedValue = juce::jlimit (slider.getMinimum(), slider.getMaximum(),
+                                                enteredValue);
+        slider.setValue (boundedValue, juce::sendNotificationSync);
+        refreshDisplay();
+    };
 }
 }
 
@@ -407,6 +457,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     amountLabel.setFont (juce::Font (juce::FontOptions (uiFont (20.0f)).withStyle ("Bold")));
     amountValueLabel.setJustificationType (juce::Justification::centredRight);
     amountValueLabel.setFont (juce::Font (juce::FontOptions (uiFont (17.0f))));
+    amountValueLabel.setName ("amountValue");
     amountSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     amountSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     addAndMakeVisible (amountLabel);
@@ -416,6 +467,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         pluginProcessor.parameters, "amount", amountSlider);
     amountSlider.onValueChange = [this] { updateAmountValue(); };
     updateAmountValue();
+    makeValueLabelEditable (amountValueLabel, amountSlider, false,
+                            [this] { updateAmountValue(); });
 
     for (size_t i = 0; i < sliders.size(); ++i)
     {
@@ -429,6 +482,16 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         parameterLabels[i].setJustificationType (juce::Justification::centredLeft);
         valueLabels[i].setJustificationType (juce::Justification::centredRight);
         valueLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (18.0f))));
+        valueLabels[i].setName (parameterIDs[i]);
+        if (i == 10 || i == 11)
+        {
+            valueLabels[i].onEditorShow = [this, i] { valueLabels[i].setAlpha (1.0f); };
+            valueLabels[i].onEditorHide = [this, i]
+            {
+                const auto enabled = sliders[9].getValue() != 0.0;
+                valueLabels[i].setAlpha (enabled ? 1.0f : 0.21f);
+            };
+        }
         addAndMakeVisible (parameterLabels[i]);
         addAndMakeVisible (valueLabels[i]);
         addAndMakeVisible (slider);
@@ -440,19 +503,20 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
             if (i == 12)
             {
                 const auto logPercent = juce::roundToInt (sliders[i].getValue() * 100.0);
-                valueLabels[i].setText (logPercent == 0 ? "0% Exp"
-                                                        : juce::String (logPercent) + "% Log",
-                                        juce::dontSendNotification);
+                valueLabels[i].setDisplayText (logPercent == 0 ? "0% Exp"
+                                                               : juce::String (logPercent) + "% Log");
             }
             else
             {
-                valueLabels[i].setText (juce::String (sliders[i].getValue(), i == 7 ? 0 : 2),
-                                        juce::dontSendNotification);
+                valueLabels[i].setDisplayText (
+                    juce::String (sliders[i].getValue(), i == 7 ? 0 : 2));
             }
             if (i == 9)
                 updateReversalControlState();
         };
         slider.onValueChange();
+        makeValueLabelEditable (valueLabels[i], slider, i == 12,
+                               [this, i] { sliders[i].onValueChange(); });
     }
 
     for (size_t i = 0; i < linearSliders.size(); ++i)
@@ -467,7 +531,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         linearLabels[i].setJustificationType (juce::Justification::centredLeft);
         linearValueLabels[i].setJustificationType (juce::Justification::centredRight);
         linearValueLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (18.0f))));
-        linearValueLabels[i].setText ("0.00", juce::dontSendNotification);
+        linearValueLabels[i].setDisplayText ("0.00");
+        linearValueLabels[i].setName (linearParameterIDs[i]);
         addAndMakeVisible (linearLabels[i]);
         addAndMakeVisible (linearValueLabels[i]);
         addAndMakeVisible (slider);
@@ -477,10 +542,12 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         slider.onValueChange = [this, i]
         {
             const auto precision = i == 2 ? 0 : 3;
-            linearValueLabels[i].setText (juce::String (linearSliders[i].getValue(), precision),
-                                          juce::dontSendNotification);
+            linearValueLabels[i].setDisplayText (
+                juce::String (linearSliders[i].getValue(), precision));
         };
         slider.onValueChange();
+        makeValueLabelEditable (linearValueLabels[i], slider, false,
+                               [this, i] { linearSliders[i].onValueChange(); });
     }
     updateReversalControlState();
 
@@ -556,7 +623,7 @@ PkDistAudioProcessorEditor::~PkDistAudioProcessorEditor()
 
 void PkDistAudioProcessorEditor::updateAmountValue()
 {
-    amountValueLabel.setText (juce::String (amountSlider.getValue(), 2), juce::dontSendNotification);
+    amountValueLabel.setDisplayText (juce::String (amountSlider.getValue(), 2));
 }
 
 void PkDistAudioProcessorEditor::updateReversalControlState()
@@ -566,10 +633,10 @@ void PkDistAudioProcessorEditor::updateReversalControlState()
     {
         sliders[index].setEnabled (enabled);
         parameterLabels[index].setEnabled (enabled);
-        valueLabels[index].setEnabled (enabled);
+        valueLabels[index].setEnabled (true);
         sliders[index].setAlpha (enabled ? 1.0f : 0.42f);
         parameterLabels[index].setAlpha (enabled ? 1.0f : 0.42f);
-        valueLabels[index].setAlpha (enabled ? 1.0f : 0.42f);
+        valueLabels[index].setAlpha (enabled ? 1.0f : 0.21f);
     }
 }
 

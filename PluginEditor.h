@@ -61,6 +61,109 @@ private:
     SineResponseWorker sineResponseWorker;
 };
 
+class EditableValueLabel final : public juce::Label
+{
+public:
+    std::function<void (const juce::String&)> onCommit;
+
+    void applyCurrentEntryAndContinueEditing()
+    {
+        auto* editor = getCurrentTextEditor();
+        if (editor == nullptr)
+            return;
+
+        if (! onCommit)
+        {
+            juce::Label::textEditorReturnKeyPressed (*editor);
+            return;
+        }
+
+        applyingEnter = true;
+        onCommit (editor->getText());
+        applyingEnter = false;
+
+        if (auto* activeEditor = getCurrentTextEditor())
+        {
+            activeEditor->setText (lastAppliedText, false);
+            activeEditor->setHighlightedRegion ({ 0, lastAppliedText.length() });
+            activeEditor->grabKeyboardFocus();
+        }
+    }
+
+    void cancelCurrentEntryAndClose()
+    {
+        if (auto* editor = getCurrentTextEditor())
+        {
+            editor->setText (lastAppliedText, false);
+            juce::Label::textEditorReturnKeyPressed (*editor);
+        }
+    }
+
+    void commitCurrentEntryAndClose()
+    {
+        if (auto* editor = getCurrentTextEditor())
+            juce::Label::textEditorReturnKeyPressed (*editor);
+    }
+
+    void setDisplayText (const juce::String& text)
+    {
+        if (applyingEnter && isBeingEdited())
+        {
+            if (auto* editor = getCurrentTextEditor())
+            {
+                lastAppliedText = text;
+                editor->setText (text, false);
+                editor->setHighlightedRegion ({ 0, text.length() });
+                editor->grabKeyboardFocus();
+                return;
+            }
+        }
+
+        setText (text, juce::dontSendNotification);
+    }
+
+protected:
+    void textWasEdited() override
+    {
+        const auto editedText = getText();
+        if (onCommit && editedText != lastAppliedText)
+            onCommit (editedText);
+    }
+
+    void editorShown (juce::TextEditor* editor) override
+    {
+        lastAppliedText = getText();
+        juce::Label::editorShown (editor);
+    }
+
+    void textEditorReturnKeyPressed (juce::TextEditor& editor) override
+    {
+        juce::ignoreUnused (editor);
+        applyCurrentEntryAndContinueEditing();
+    }
+
+    void textEditorEscapeKeyPressed (juce::TextEditor& editor) override
+    {
+        juce::ignoreUnused (editor);
+        cancelCurrentEntryAndClose();
+    }
+
+    void textEditorFocusLost (juce::TextEditor& editor) override
+    {
+        juce::ignoreUnused (editor);
+        commitCurrentEntryAndClose();
+    }
+
+    void inputAttemptWhenModal() override
+    {
+        commitCurrentEntryAndClose();
+    }
+
+private:
+    juce::String lastAppliedText;
+    bool applyingEnter = false;
+};
+
 class PkDistAudioProcessorEditor final : public juce::AudioProcessorEditor
 {
 public:
@@ -82,13 +185,13 @@ private:
     juce::Rectangle<int> optionsPanelBounds;
     juce::Slider amountSlider;
     juce::Label amountLabel;
-    juce::Label amountValueLabel;
+    EditableValueLabel amountValueLabel;
     std::array<juce::Slider, 15> sliders;
     std::array<juce::Label, 15> parameterLabels;
-    std::array<juce::Label, 15> valueLabels;
+    std::array<EditableValueLabel, 15> valueLabels;
     std::array<juce::Slider, 4> linearSliders;
     std::array<juce::Label, 4> linearLabels;
-    std::array<juce::Label, 4> linearValueLabels;
+    std::array<EditableValueLabel, 4> linearValueLabels;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4>
         linearSliderAttachments;
     juce::ToggleButton rmsToggle;

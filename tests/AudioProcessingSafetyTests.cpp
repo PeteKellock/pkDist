@@ -195,6 +195,14 @@ int main()
     maxDeviationParameter->setValueNotifyingHost (maxDeviationParameter->convertTo0to1 (0.5f));
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (uiProcessor.createEditor());
+    const auto findEditableValue = [&editor] (const juce::String& name) -> EditableValueLabel*
+    {
+        for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+            if (auto* label = dynamic_cast<EditableValueLabel*> (editor->getChildComponent (index));
+                label != nullptr && label->getName() == name)
+                return label;
+        return nullptr;
+    };
     const auto findButton = [&editor] (const juce::String& text) -> juce::TextButton*
     {
         for (auto index = 0; index < editor->getNumChildComponents(); ++index)
@@ -203,6 +211,195 @@ int main()
                 return button;
         return nullptr;
     };
+
+    constexpr std::array<const char*, 15> displayedParameterIDs
+        { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase",
+          "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal",
+          "expLogMix", "clipAmount", "threshold" };
+    if (findEditableValue ("amountValue") == nullptr)
+        return 17;
+    for (const auto* parameterID : displayedParameterIDs)
+        if (findEditableValue (parameterID) == nullptr
+            || ! findEditableValue (parameterID)->isEditableOnSingleClick())
+            return 18;
+    for (const auto* parameterID : linearParameterIDs)
+        if (findEditableValue (parameterID) == nullptr
+            || ! findEditableValue (parameterID)->isEditableOnSingleClick())
+            return 19;
+    if (! findEditableValue ("amountValue")->isEditableOnSingleClick())
+        return 32;
+
+    const auto enterText = [] (EditableValueLabel& label, const juce::String& text)
+    {
+        label.showEditor();
+        auto* textEditor = label.getCurrentTextEditor();
+        if (textEditor == nullptr)
+            return false;
+        textEditor->setText (text, false);
+        label.applyCurrentEntryAndContinueEditing();
+        const auto remainedOpen = label.isBeingEdited();
+        label.commitCurrentEntryAndClose();
+        return remainedOpen && ! label.isBeingEdited();
+    };
+    const auto setHostFloat = [&uiProcessor] (const char* id, float value)
+    {
+        auto* parameter = uiProcessor.parameters.getParameter (id);
+        parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+    };
+
+    auto* amountValue = findEditableValue ("amountValue");
+    amountValue->showEditor();
+    if (auto* textEditor = amountValue->getCurrentTextEditor())
+    {
+        textEditor->setText ("0.123456", false);
+        amountValue->applyCurrentEntryAndContinueEditing();
+        if (! amountValue->isBeingEdited()
+            || textEditor->getText() != "0.12"
+            || textEditor->getHighlightedRegion() != juce::Range<int> (0, 4)
+            || std::abs (uiProcessor.parameters.getRawParameterValue ("amount")->load()
+                         - 0.123456f) > 1.0e-6f)
+        {
+            return 35;
+        }
+
+        textEditor->setText ("0.654321", false);
+        amountValue->applyCurrentEntryAndContinueEditing();
+        if (! amountValue->isBeingEdited()
+            || textEditor->getText() != "0.65"
+            || textEditor->getHighlightedRegion() != juce::Range<int> (0, 4)
+            || std::abs (uiProcessor.parameters.getRawParameterValue ("amount")->load()
+                         - 0.654321f) > 1.0e-6f)
+        {
+            std::cerr << "A second Enter did not apply while retaining the editor.\n";
+            return 36;
+        }
+        amountValue->hideEditor (false);
+    }
+    else
+        return 37;
+
+    const auto amountEntryApplied = enterText (*amountValue, "0.123456");
+    if (! amountEntryApplied
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("amount")->load() - 0.123456f) > 1.0e-6f
+        || amountValue->getText() != "0.12")
+    {
+        std::cerr << "Enter did not apply and synchronize the Dry/Wet value.\n";
+        return 20;
+    }
+
+    auto* expLogValue = findEditableValue ("expLogMix");
+    expLogValue->showEditor();
+    if (auto* textEditor = expLogValue->getCurrentTextEditor())
+        textEditor->setText ("15% Log", false);
+    else
+        return 21;
+    expLogValue->commitCurrentEntryAndClose();
+    if (std::abs (uiProcessor.parameters.getRawParameterValue ("expLogMix")->load() - 0.15f) > 1.0e-6f
+        || expLogValue->getText() != "15% Log")
+    {
+        std::cerr << "Focus loss did not apply percentage-form Exponential/Log input.\n";
+        return 22;
+    }
+    if (! enterText (*expLogValue, "15")
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("expLogMix")->load() - 0.15f) > 1.0e-6f
+        || expLogValue->getText() != "15% Log"
+        || ! enterText (*expLogValue, "15%")
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("expLogMix")->load() - 0.15f) > 1.0e-6f)
+    {
+        std::cerr << "Plain and percent-form Exponential/Log input did not map to 15%.\n";
+        return 33;
+    }
+
+    auto* positionValue = findEditableValue ("linearPosition");
+    if (! enterText (*positionValue, "1.234")
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("linearPosition")->load() - 1.0f) > 1.0e-6f
+        || positionValue->getText() != "1.000"
+        || uiProcessor.getTransferCurveParameters().linearMode != LinearCurveMode::twoSegment)
+    {
+        std::cerr << "Linear input did not clamp, update its parameter, and preserve mode selection.\n";
+        return 23;
+    }
+
+    auto* deviationValue = findEditableValue ("linearDeviation");
+    if (! enterText (*deviationValue, "-0.23456")
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("linearDeviation")->load()
+                     + 0.235f) > 1.0e-6f
+        || deviationValue->getText() != "-0.235")
+    {
+        std::cerr << "Linear numeric input did not snap to its 0.001 parameter step.\n";
+        return 24;
+    }
+
+    auto* segmentCountValue = findEditableValue ("linearSegments");
+    if (! enterText (*segmentCountValue, "4.6")
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("linearSegments")->load()
+                     - 5.0f) > 1.0e-6f
+        || segmentCountValue->getText() != "5")
+    {
+        std::cerr << "Integer Linear input did not snap to its step size.\n";
+        return 34;
+    }
+
+    amountValue->showEditor();
+    if (auto* textEditor = amountValue->getCurrentTextEditor())
+    {
+        textEditor->setText ("0.9", false);
+        amountValue->applyCurrentEntryAndContinueEditing();
+        if (! amountValue->isBeingEdited()
+            || std::abs (uiProcessor.parameters.getRawParameterValue ("amount")->load() - 0.9f) > 1.0e-6f)
+            return 38;
+        textEditor->setText ("0.75", false);
+        amountValue->cancelCurrentEntryAndClose();
+    }
+    else
+        return 25;
+    if (amountValue->isBeingEdited()
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("amount")->load() - 0.9f) > 1.0e-6f
+        || amountValue->getText() != "0.90")
+    {
+        std::cerr << "Escape did not cancel entry and restore the current Dry/Wet display.\n";
+        return 26;
+    }
+
+    auto* polynomialValue = findEditableValue ("a2");
+    const auto polynomialParameter = uiProcessor.parameters.getRawParameterValue ("a2")->load();
+    if (! enterText (*polynomialValue, "not-a-number")
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("a2")->load()
+                     - polynomialParameter) > 1.0e-7f
+        || polynomialValue->getText() != juce::String (polynomialParameter, 2))
+    {
+        std::cerr << "Malformed input changed a parameter or failed to restore its display.\n";
+        return 27;
+    }
+    if (! enterText (*polynomialValue, "nan")
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("a2")->load()
+                     - polynomialParameter) > 1.0e-7f)
+    {
+        std::cerr << "Non-finite input changed a parameter.\n";
+        return 28;
+    }
+
+    setHostFloat ("a2", 0.42f);
+    if (polynomialValue->getText() != "0.42")
+    {
+        std::cerr << "Host parameter change did not update the formatted value display.\n";
+        return 29;
+    }
+    polynomialValue->showEditor();
+    if (auto* textEditor = polynomialValue->getCurrentTextEditor())
+    {
+        textEditor->setText ("-0.8", false);
+        setHostFloat ("a2", -0.37f);
+    }
+    else
+        return 30;
+    if (polynomialValue->isBeingEdited()
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("a2")->load() + 0.37f) > 1.0e-6f
+        || polynomialValue->getText() != "-0.37")
+    {
+        std::cerr << "Automation during editing did not cancel the draft and synchronize the display.\n";
+        return 31;
+    }
 
     auto* resetButton = findButton ("Reset");
     auto* randomizeButton = findButton ("Randomize");
