@@ -159,7 +159,7 @@ inline double evaluateTransferCurve (double x, const TransferCurveParameters& p)
                           + p.a4 * x4 + p.a5 * x4 * shapedInput;
     const auto phase = p.phaseDegrees * (transferCurvePi / 180.0);
     const auto shaped = polynomial + p.depth * std::sin (
-        2.0 * transferCurvePi * p.frequency * polynomial + phase);
+        transferCurvePi * p.frequency * polynomial + phase);
     const auto clipBlend = std::sqrt (std::clamp (p.clippingAmount, 0.0, 1.0));
     const auto clipThreshold = 1.0 - 0.95 * std::clamp (p.threshold, 0.0, 1.0);
     const auto clipped = std::clamp (shaped, -clipThreshold, clipThreshold);

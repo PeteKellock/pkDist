@@ -185,6 +185,17 @@ int main()
     }
 
     PkDistAudioProcessor uiProcessor;
+    auto* frequencyParameter = uiProcessor.parameters.getParameter ("frequency");
+    if (std::abs (frequencyParameter->convertFrom0to1 (0.0f) - 0.1f) > 1.0e-6f
+        || std::abs (frequencyParameter->convertFrom0to1 (1.0f / 3.0f) - 1.0f) > 1.0e-5f
+        || std::abs (frequencyParameter->convertFrom0to1 (2.0f / 3.0f) - 10.0f) > 1.0e-4f
+        || std::abs (frequencyParameter->convertFrom0to1 (1.0f) - 100.0f) > 1.0e-5f
+        || std::abs (frequencyParameter->convertTo0to1 (1.0f) - 1.0f / 3.0f) > 1.0e-6f)
+    {
+        std::cerr << "Frequency parameter does not follow the requested logarithmic mapping.\n";
+        return 39;
+    }
+
     auto* positionParameter = uiProcessor.parameters.getParameter ("linearPosition");
     positionParameter->setValueNotifyingHost (positionParameter->convertTo0to1 (0.75f));
     auto* deviationParameter = uiProcessor.parameters.getParameter ("linearDeviation");
@@ -248,6 +259,16 @@ int main()
     };
 
     auto* amountValue = findEditableValue ("amountValue");
+    auto* frequencyValue = findEditableValue ("frequency");
+    if (! enterText (*frequencyValue, "0.41")
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("frequency")->load()
+                     - 0.41f) > 1.0e-6f
+        || frequencyValue->getText() != "0.41")
+    {
+        std::cerr << "Frequency numeric entry was quantized or failed to synchronize.\n";
+        return 48;
+    }
+
     amountValue->showEditor();
     if (auto* textEditor = amountValue->getCurrentTextEditor())
     {

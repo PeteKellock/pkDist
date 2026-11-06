@@ -107,13 +107,25 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
             juce::ParameterID { id, 1 }, name,
             juce::NormalisableRange<float> { minimum, maximum, step }, initial));
     };
+    const auto frequencyRange = juce::NormalisableRange<float> (
+        0.1f, 100.0f,
+        [] (float start, float end, float proportion)
+        {
+            return start * std::pow (end / start, proportion);
+        },
+        [] (float start, float end, float value)
+        {
+            value = juce::jlimit (start, end, value);
+            return std::log (value / start) / std::log (end / start);
+        });
 
     addFloat ("a2", "a2", -1.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("a3", "a3", -1.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("a4", "a4", -1.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("a5", "a5", -1.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("depth", "Depth D", 0.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("frequency", "Frequency F", 0.0f, 10.0f, 0.05f, 0.0f);
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "frequency", 1 }, "Frequency F", frequencyRange, 0.1f));
     addFloat ("phase", "Phase (degrees)", 0.0f, 180.0f, 1.0f, 0.0f);
     addFloat ("clipAmount", "Clipping amount C", 0.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("threshold", "Clip threshold R", 0.0f, 1.0f, 0.01f, 0.0f);

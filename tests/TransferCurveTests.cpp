@@ -51,13 +51,31 @@ int main()
     const auto q = 0.43;
     const auto polynomial = polySinu.a1 * q + polySinu.a2 * q * q;
     const auto serialW = polynomial + polySinu.depth * std::sin (
-        2.0 * transferCurvePi * polySinu.frequency * polynomial + phaseRadians);
+        transferCurvePi * polySinu.frequency * polynomial + phaseRadians);
     const auto clipBlend = std::sqrt (polySinu.clippingAmount);
     const auto clipThreshold = 1.0 - 0.95 * polySinu.threshold;
     const auto expectedSerial = (1.0 - clipBlend) * serialW
                               + clipBlend * std::clamp (serialW, -clipThreshold, clipThreshold);
     if (! near (evaluateTransferCurve (q, polySinu), expectedSerial, 1.0e-12))
         return 44;
+
+    auto cycles = identity;
+    cycles.depth = 1.0;
+    cycles.phaseDegrees = 0.0;
+    for (int cycleCount = 1; cycleCount <= 5; ++cycleCount)
+    {
+        cycles.frequency = static_cast<double> (cycleCount);
+        for (int cycle = 0; cycle < cycleCount; ++cycle)
+            for (int quarter = 0; quarter <= 4; ++quarter)
+            {
+                const auto x = -1.0 + 2.0 * (cycle + quarter / 4.0) / cycleCount;
+                const auto expectedContribution = std::sin (
+                    transferCurvePi * cycleCount * x);
+                if (! near (evaluateTransferCurve (x, cycles) - x,
+                            expectedContribution, 1.0e-12))
+                    return 47;
+            }
+    }
 
     polySinu.depth = 0.0;
     const auto expectedZeroDepth = (1.0 - clipBlend) * polynomial

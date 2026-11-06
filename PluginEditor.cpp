@@ -23,16 +23,16 @@ constexpr std::array<const char*, 15> parameterNames
       "Frequency", "Phase (deg)", "Single Curve", "Split Curve", "Upper Half Reversal",
       "Lower Half Reversal", "Exponential/Log", "Clip Amount", "Clip Threshold" };
 constexpr std::array<float, 15> parameterMinimums
-    { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 0.0f, 0.0f, 0.0f,
+    { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 0.0f, 0.1f, 0.0f,
       -20.0f, -20.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 constexpr std::array<float, 15> parameterMaximums
-    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 10.0f, 180.0f,
+    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 100.0f, 180.0f,
       20.0f, 20.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 constexpr std::array<float, 15> parameterSteps
-    { 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.05f, 1.0f,
+    { 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.0f, 1.0f,
       0.05f, 0.05f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f };
 constexpr std::array<float, 15> parameterDefaults
-    { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+    { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.0f,
       0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 constexpr std::array<const char*, 4> linearParameterIDs
     { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
@@ -503,8 +503,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
             if (i == 12)
             {
                 const auto logPercent = juce::roundToInt (sliders[i].getValue() * 100.0);
-                valueLabels[i].setDisplayText (logPercent == 0 ? "0% Exp"
-                                                               : juce::String (logPercent) + "% Log");
+                valueLabels[i].setDisplayText (juce::String (logPercent) + "% Log");
             }
             else
             {
@@ -588,6 +587,13 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         auto& random = juce::Random::getSystemRandom();
         for (size_t i = 0; i < sliders.size(); ++i)
         {
+            if (parameterSteps[i] <= 0.0f)
+            {
+                sliders[i].setValue (
+                    sliders[i].getNormalisableRange().convertFrom0to1 (random.nextDouble()),
+                    juce::sendNotificationSync);
+                continue;
+            }
             const auto count = juce::roundToInt ((parameterMaximums[i] - parameterMinimums[i])
                                                   / parameterSteps[i]);
             const auto step = random.nextInt (count + 1);
