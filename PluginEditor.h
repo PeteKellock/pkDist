@@ -51,6 +51,7 @@ private:
     TransferCurveParameters lastParameters;
     float lastAmount = 0.0f;
     float lastDcMix = 0.0f;
+    CompansionParameters lastCompansion;
     double lastSampleRate = 0.0;
     bool lastOversamplingEnabled = false;
     uint64_t requestedGeneration = 0;

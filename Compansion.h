@@ -10,10 +10,8 @@ struct CompansionParameters
     double releaseMilliseconds = 150.0;
 };
 
-constexpr double compansionTargetPeak = 0.5;
-constexpr double compansionDetectorFloor = 1.0e-4;
-constexpr double compansionMinimumGain = 0.06309573444801933; // -24 dB
-constexpr double compansionMaximumGain = 15.848931924611133;  // +24 dB
+constexpr double compansionMaximumBoostDb = 60.0;
+constexpr double compansionMaximumGain = 1000.0;
 
 inline double compansionEnvelopeCoefficient (double milliseconds, double sampleRate) noexcept
 {
@@ -50,9 +48,14 @@ struct CompansionEnvelope
         if (independence == 0.0)
             return 1.0f;
 
-        const auto desired = std::pow (compansionTargetPeak / std::max (
-            value, compansionDetectorFloor), independence);
-        return static_cast<float> (std::clamp (desired, compansionMinimumGain,
-                                               compansionMaximumGain));
+        if (value <= 0.0 || value >= 1.0)
+            return 1.0f;
+
+        const auto inputDb = 20.0 * std::log10 (value);
+        const auto slope = 1.0 - 0.99 * independence;
+        const auto requestedBoostDb = inputDb * (slope - 1.0);
+        const auto boostDb = std::clamp (requestedBoostDb, 0.0,
+                                         compansionMaximumBoostDb);
+        return static_cast<float> (std::pow (10.0, boostDb / 20.0));
     }
 };

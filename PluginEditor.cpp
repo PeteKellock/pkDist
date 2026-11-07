@@ -283,10 +283,18 @@ void TransferCurveDisplay::timerCallback()
     const auto& parameters = prepared.parameters;
     const auto amount = processor.parameters.getRawParameterValue ("amount")->load();
     const auto dcMix = processor.parameters.getRawParameterValue ("removeDc")->load();
+    const auto compansion = CompansionParameters {
+        processor.parameters.getRawParameterValue ("levelIndependence")->load(),
+        processor.parameters.getRawParameterValue ("compansionAttackMs")->load(),
+        processor.parameters.getRawParameterValue ("compansionReleaseMs")->load()
+    };
     const auto oversamplingEnabled = processor.parameters.getRawParameterValue ("oversampling4x")->load() >= 0.5f;
     const auto sampleRate = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 44100.0;
     if (hasParameters && sameParameters (parameters, lastParameters)
         && sameFloat (amount, lastAmount) && sameFloat (dcMix, lastDcMix)
+        && sameDouble (compansion.levelIndependence, lastCompansion.levelIndependence)
+        && sameDouble (compansion.attackMilliseconds, lastCompansion.attackMilliseconds)
+        && sameDouble (compansion.releaseMilliseconds, lastCompansion.releaseMilliseconds)
         && oversamplingEnabled == lastOversamplingEnabled
         && sameDouble (sampleRate, lastSampleRate))
     {
@@ -303,6 +311,7 @@ void TransferCurveDisplay::timerCallback()
     lastParameters = parameters;
     lastAmount = amount;
     lastDcMix = dcMix;
+    lastCompansion = compansion;
     lastOversamplingEnabled = oversamplingEnabled;
     lastSampleRate = sampleRate;
     hasParameters = true;
@@ -320,6 +329,7 @@ void TransferCurveDisplay::timerCallback()
     request.amount = amount;
     request.dcMix = dcMix;
     request.oversamplingEnabled = oversamplingEnabled;
+    request.compansion = compansion;
     sineResponseWorker.submit (request);
 
     SineResponseResult result;

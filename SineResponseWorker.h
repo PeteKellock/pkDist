@@ -14,6 +14,7 @@ struct SineResponseRequest
     float amount = 0.0f;
     float dcMix = 0.0f;
     bool oversamplingEnabled = false;
+    CompansionParameters compansion;
 };
 
 struct SineResponseResult

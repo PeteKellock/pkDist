@@ -85,6 +85,7 @@ SineResponseResult SineResponseWorker::render (const SineResponseRequest& reques
     targets.normalizationGain = static_cast<float> (request.preparedCurve.rmsGain);
     targets.dcMix = request.dcMix;
     targets.oversamplingEnabled = request.oversamplingEnabled;
+    targets.compansion = request.compansion;
 
     const auto sampleRate = request.sampleRate > 0.0 ? request.sampleRate : 44100.0;
     kernel.prepare (sampleRate, renderBlockSize, 2, targets);

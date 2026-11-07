@@ -88,18 +88,46 @@ int main()
         return 2;
     envelope.reset();
     auto gain = envelope.nextGain (0.0, 1.0, attack, release);
-    if (! close (gain, compansionMaximumGain, 1.0e-6))
+    if (gain != 1.0f)
         return 3;
     for (int n = 0; n < 48000; ++n)
         gain = envelope.nextGain (0.0, 1.0, attack, release);
-    if (! std::isfinite (gain) || gain < compansionMinimumGain - 1.0e-6
-        || gain > compansionMaximumGain + 1.0e-6 || envelope.value != 0.0)
+    if (! std::isfinite (gain) || gain != 1.0f || envelope.value != 0.0)
         return 4;
     envelope.reset();
     for (int n = 0; n < 48000; ++n)
-        gain = envelope.nextGain (1000000.0, 1.0, attack, release);
-    if (! close (gain, compansionMinimumGain, 1.0e-6))
+        gain = envelope.nextGain (1000000.0, 1.0, 0.0, release);
+    if (gain != 1.0f)
         return 10;
+    envelope.reset();
+    gain = envelope.nextGain (0.1, 1.0, 0.0, release);
+    if (! close (20.0 * std::log10 (gain), 19.8, 1.0e-5))
+        return 12;
+    envelope.reset();
+    gain = envelope.nextGain (0.001, 1.0, 0.0, release);
+    if (! close (20.0 * std::log10 (gain), 59.4, 1.0e-4))
+        return 13;
+    envelope.reset();
+    gain = envelope.nextGain (0.0001, 1.0, 0.0, release);
+    if (! close (20.0 * std::log10 (gain), compansionMaximumBoostDb, 1.0e-5)
+        || gain > compansionMaximumGain)
+        return 14;
+    envelope.reset();
+    const auto gainAtMinus40 = envelope.nextGain (0.01, 1.0, 0.0, release);
+    envelope.reset();
+    const auto gainAtMinus20 = envelope.nextGain (0.1, 1.0, 0.0, release);
+    const auto outputDeltaDb = (20.0 * std::log10 (0.1) + 20.0 * std::log10 (gainAtMinus20))
+                             - (20.0 * std::log10 (0.01) + 20.0 * std::log10 (gainAtMinus40));
+    if (! close (20.0 / outputDeltaDb, 100.0, 1.0e-3))
+        return 17;
+    envelope.reset();
+    gain = envelope.nextGain (0.5, 1.0, 0.0, release);
+    if (! close (20.0 * std::log10 (gain), 5.9604, 1.0e-4))
+        return 15;
+    envelope.reset();
+    gain = envelope.nextGain (1.0, 1.0, 0.0, release);
+    if (gain != 1.0f)
+        return 16;
     envelope.reset();
     for (int n = 0; n < 240; ++n)
         gain = envelope.nextGain (0.5, 1.0, attack, release);
@@ -163,6 +191,6 @@ int main()
     if (! std::isfinite (lowGain))
         return 9;
 
-    std::cout << "Compansion detector, gain bounds, time constants, unity mode, and reciprocal alignment passed.\n";
+    std::cout << "Upward compansion gain law, +60 dB limit, time constants, and reciprocal alignment passed.\n";
     return 0;
 }

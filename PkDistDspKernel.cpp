@@ -335,7 +335,7 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 previousDcOutput[channelIndex] = blocked;
                 auto processed = normalized + dcMix * (blocked - normalized);
                 const auto alignedGain = alignedGains[sample];
-                if (alignedGain != 1.0f)
+                if (alignedGain > 1.0f)
                     processed /= alignedGain;
                 input = alignedDry + amount * (processed - alignedDry);
             }
