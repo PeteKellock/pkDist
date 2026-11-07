@@ -189,8 +189,13 @@ private:
     std::array<juce::Slider, 4> linearSliders;
     std::array<juce::Label, 4> linearLabels;
     std::array<EditableValueLabel, 4> linearValueLabels;
+    std::array<juce::Slider, 3> compansionSliders;
+    std::array<juce::Label, 3> compansionLabels;
+    std::array<EditableValueLabel, 3> compansionValueLabels;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4>
         linearSliderAttachments;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 3>
+        compansionSliderAttachments;
     juce::ToggleButton rmsToggle;
     juce::ToggleButton dcToggle;
     juce::ToggleButton oversamplingToggle;

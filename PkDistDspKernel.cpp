@@ -16,6 +16,7 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
                                const PkDistDspTargets& initialTargets)
 {
     constexpr auto curveSmoothingSeconds = 0.02;
+    processingSampleRate = juce::jmax (1.0, sampleRate);
     const auto initialCurveValues = getCurveValues (initialTargets.curve);
     for (size_t i = 0; i < smoothedCurveParameters.size(); ++i)
     {
@@ -29,6 +30,9 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
     smoothedAmount.setCurrentAndTargetValue (initialTargets.amount);
     smoothedNormalizationGain.reset (sampleRate, curveSmoothingSeconds);
     smoothedNormalizationGain.setCurrentAndTargetValue (1.0f);
+    smoothedLevelIndependence.reset (sampleRate, 0.005);
+    smoothedLevelIndependence.setCurrentAndTargetValue (
+        static_cast<float> (initialTargets.compansion.levelIndependence));
     curveTransitionMix.reset (sampleRate, 0.02);
     curveTransitionMix.setCurrentAndTargetValue (1.0f);
     oversampledCurveTransitionMix.reset (sampleRate * 4.0, 0.02);
@@ -44,6 +48,8 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
 
     preparedBlockSize = juce::jmax (1, maximumBlockSize);
     preparedChannels = juce::jlimit (1, 2, maximumChannels);
+    preCompandedBuffer.setSize (preparedChannels, preparedBlockSize, false, false, true);
+    compansionGainBuffers.setSize (1, preparedBlockSize, false, false, true);
     oversampler.initProcessing (static_cast<size_t> (preparedBlockSize));
     fixedLatencySamples = juce::roundToInt (oversampler.getLatencyInSamples());
     oversampledWetBuffer.setSize (2, preparedBlockSize, false, false, true);
@@ -58,8 +64,18 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
         delay.setDelay (static_cast<float> (fixedLatencySamples));
         delay.reset();
     }
+    gainAlignmentDelay.setMaximumDelayInSamples (juce::jmax (1, fixedLatencySamples));
+    gainAlignmentDelay.prepare (delaySpec);
+    gainAlignmentDelay.setDelay (static_cast<float> (fixedLatencySamples));
+    gainAlignmentDelay.reset();
+    for (auto sample = 0; sample < fixedLatencySamples; ++sample)
+    {
+        gainAlignmentDelay.pushSample (0, 1.0f);
+        gainAlignmentDelay.popSample (0);
+    }
 
     oversampler.reset();
+    compansionEnvelope.reset();
     previousDcInput.fill (0.0f);
     previousDcOutput.fill (0.0f);
     const auto safeSampleRate = juce::jmax (1.0, sampleRate);
@@ -131,6 +147,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
     smoothedDcMix.setTargetValue (targets.dcMix);
     oversamplingMix.setTargetValue (targets.oversamplingEnabled ? 1.0f : 0.0f);
     smoothedNormalizationGain.setTargetValue (targets.normalizationGain);
+    smoothedLevelIndependence.setTargetValue (static_cast<float> (
+        std::clamp (targets.compansion.levelIndependence, 0.0, 1.0)));
 
     const auto numSamples = buffer.getNumSamples();
     const auto oversamplingActive = targets.oversamplingEnabled
@@ -138,13 +156,39 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
     for (int chunkStart = 0; chunkStart < numSamples; chunkStart += preparedBlockSize)
     {
         const auto chunkSize = juce::jmin (preparedBlockSize, numSamples - chunkStart);
+        const auto attackCoefficient = compansionEnvelopeCoefficient (
+            targets.compansion.attackMilliseconds, processingSampleRate);
+        const auto releaseCoefficient = compansionEnvelopeCoefficient (
+            targets.compansion.releaseMilliseconds, processingSampleRate);
+        auto* alignedGains = compansionGainBuffers.getWritePointer (0);
+        for (int sample = 0; sample < chunkSize; ++sample)
+        {
+            const auto left = inputChannels > 0
+                ? buffer.getSample (0, chunkStart + sample) : 0.0f;
+            const auto right = inputChannels > 1
+                ? buffer.getSample (1, chunkStart + sample) : 0.0f;
+            const auto peak = inputChannels > 1
+                ? stereoLinkedPeak (left, right)
+                : std::abs (static_cast<double> (left));
+            const auto gain = compansionEnvelope.nextGain (
+                peak, smoothedLevelIndependence.getNextValue(),
+                attackCoefficient, releaseCoefficient);
+            gainAlignmentDelay.pushSample (0, gain);
+            alignedGains[sample] = gainAlignmentDelay.popSample (0);
+            for (int channel = 0; channel < inputChannels; ++channel)
+            {
+                const auto original = buffer.getSample (channel, chunkStart + sample);
+                preCompandedBuffer.setSample (channel, sample,
+                    gain == 1.0f ? original : original * gain);
+            }
+        }
+
         auto oversampledBlock = juce::dsp::AudioBlock<float> (oversampledWetBuffer)
                                     .getSubBlock (0, static_cast<size_t> (chunkSize));
         if (oversamplingActive)
         {
-            auto inputBlock = juce::dsp::AudioBlock<const float> (buffer)
-                                  .getSubBlock (static_cast<size_t> (chunkStart),
-                                                static_cast<size_t> (chunkSize));
+            auto inputBlock = juce::dsp::AudioBlock<const float> (preCompandedBuffer)
+                                  .getSubBlock (0, static_cast<size_t> (chunkSize));
             auto highRateBlock = oversampler.processSamplesUp (inputBlock);
             for (size_t sample = 0; sample < highRateBlock.getNumSamples(); ++sample)
             {
@@ -253,20 +297,23 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 const auto channelIndex = static_cast<size_t> (channel);
                 auto& input = channelData[channelIndex][sample];
                 const auto dry = input;
+                const auto companded = preCompandedBuffer.getSample (channel, sample);
                 const auto normalWet = transitioning
                     ? [&]
                       {
-                          const auto oldWet = evaluatePreparedTransferCurve (dry, transitionFromCurve)
+                          const auto oldWet = evaluatePreparedTransferCurve (
+                              companded, transitionFromCurve)
                                             * transitionFromCurve.rmsGain;
-                          const auto newWet = evaluatePreparedTransferCurve (dry, transitionToCurve)
+                          const auto newWet = evaluatePreparedTransferCurve (
+                              companded, transitionToCurve)
                                             * transitionToCurve.rmsGain;
                           return static_cast<float> (oldWet + curveMix * (newWet - oldWet));
                       }()
                     : ((currentPreparedCurve.parameters.normalizeTC
                         || currentPreparedCurve.parameters.normalizeEveryStage)
                         ? static_cast<float> (evaluatePreparedTransferCurve (
-                              dry, currentPreparedCurve) * currentPreparedCurve.rmsGain)
-                        : static_cast<float> (evaluateTransferCurve (dry, current)));
+                              companded, currentPreparedCurve) * currentPreparedCurve.rmsGain)
+                        : static_cast<float> (evaluateTransferCurve (companded, current)));
                 auto& dryAlignment = alignmentDelays[channelIndex * 2];
                 auto& wetAlignment = alignmentDelays[channelIndex * 2 + 1];
                 dryAlignment.pushSample (0, dry);
@@ -286,7 +333,10 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                                    + dcFilterCoefficient * previousDcOutput[channelIndex];
                 previousDcInput[channelIndex] = normalized;
                 previousDcOutput[channelIndex] = blocked;
-                const auto processed = normalized + dcMix * (blocked - normalized);
+                auto processed = normalized + dcMix * (blocked - normalized);
+                const auto alignedGain = alignedGains[sample];
+                if (alignedGain != 1.0f)
+                    processed /= alignedGain;
                 input = alignedDry + amount * (processed - alignedDry);
             }
 

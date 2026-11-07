@@ -1,0 +1,168 @@
+#include "../PkDistDspKernel.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <vector>
+
+namespace
+{
+bool close (double a, double b, double tolerance)
+{
+    return std::abs (a - b) <= tolerance;
+}
+
+std::vector<float> renderIdentity (double independence, bool oversampling)
+{
+    constexpr double sampleRate = 48000.0;
+    constexpr int blockSize = 64;
+    PkDistDspTargets targets;
+    targets.amount = 1.0f;
+    targets.compansion.levelIndependence = independence;
+    targets.compansion.attackMilliseconds = 5.0;
+    targets.compansion.releaseMilliseconds = 150.0;
+    targets.oversamplingEnabled = oversampling;
+    targets.preparedCurve = prepareTransferCurve (targets.curve);
+
+    PkDistDspKernel kernel;
+    kernel.prepare (sampleRate, blockSize, 2, targets);
+    std::vector<float> output;
+    output.reserve (static_cast<size_t> (sampleRate));
+    for (int block = 0; block < static_cast<int> (sampleRate) / blockSize; ++block)
+    {
+        juce::AudioBuffer<float> buffer (2, blockSize);
+        for (int i = 0; i < blockSize; ++i)
+        {
+            buffer.setSample (0, i, 0.2f);
+            buffer.setSample (1, i, -0.1f);
+        }
+        kernel.process (buffer, 2, targets);
+        for (int i = 0; i < blockSize; ++i)
+            output.push_back (buffer.getSample (0, i));
+    }
+    return output;
+}
+
+bool offsetSilenceRemainsFinite()
+{
+    PkDistDspTargets targets;
+    targets.amount = 1.0f;
+    targets.compansion.levelIndependence = 1.0;
+    targets.curve.linearDeviation = 0.5;
+    targets.preparedCurve = prepareTransferCurve (targets.curve);
+    PkDistDspKernel kernel;
+    kernel.prepare (48000.0, 64, 2, targets);
+    auto sawOffset = false;
+    for (int block = 0; block < 4; ++block)
+    {
+        juce::AudioBuffer<float> buffer (2, 64);
+        kernel.process (buffer, 2, targets);
+        for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+        {
+            const auto value = buffer.getSample (0, sample);
+            if (! std::isfinite (value))
+                return false;
+            sawOffset |= std::abs (value) > 1.0e-5f;
+        }
+    }
+    return sawOffset;
+}
+}
+
+int main()
+{
+    const auto attack = compansionEnvelopeCoefficient (5.0, 48000.0);
+    const auto release = compansionEnvelopeCoefficient (150.0, 48000.0);
+    if (! close (attack, std::exp (-1.0 / 240.0), 1.0e-14)
+        || ! close (release, std::exp (-1.0 / 7200.0), 1.0e-14)
+        || ! close (stereoLinkedPeak (0.1f, -0.7f), 0.7, 1.0e-7))
+    {
+        std::cerr << "Detector coefficients or stereo link are incorrect.\n";
+        return 1;
+    }
+
+    CompansionEnvelope envelope;
+    const auto unity = envelope.nextGain (0.4, 0.0, attack, release);
+    if (unity != 1.0f || ! std::isfinite (unity))
+        return 2;
+    envelope.reset();
+    auto gain = envelope.nextGain (0.0, 1.0, attack, release);
+    if (! close (gain, compansionMaximumGain, 1.0e-6))
+        return 3;
+    for (int n = 0; n < 48000; ++n)
+        gain = envelope.nextGain (0.0, 1.0, attack, release);
+    if (! std::isfinite (gain) || gain < compansionMinimumGain - 1.0e-6
+        || gain > compansionMaximumGain + 1.0e-6 || envelope.value != 0.0)
+        return 4;
+    envelope.reset();
+    for (int n = 0; n < 48000; ++n)
+        gain = envelope.nextGain (1000000.0, 1.0, attack, release);
+    if (! close (gain, compansionMinimumGain, 1.0e-6))
+        return 10;
+    envelope.reset();
+    for (int n = 0; n < 240; ++n)
+        gain = envelope.nextGain (0.5, 1.0, attack, release);
+    if (! close (envelope.value, 0.5 * (1.0 - std::exp (-1.0)), 2.0e-6))
+    {
+        std::cerr << "Attack time constant does not follow the specified envelope.\n";
+        return 5;
+    }
+
+    auto fastEnvelope = CompansionEnvelope {};
+    for (int n = 0; n < 240; ++n)
+        fastEnvelope.nextGain (0.5, 1.0, attack, release);
+    for (int n = 0; n < 7200; ++n)
+        fastEnvelope.nextGain (0.0, 1.0, attack, release);
+    if (! close (fastEnvelope.value,
+                 0.5 * (1.0 - std::exp (-1.0)) * std::exp (-1.0), 2.0e-6))
+    {
+        std::cerr << "Release time constant does not follow the specified envelope.\n";
+        return 6;
+    }
+
+    const auto plain = renderIdentity (0.0, false);
+    const auto compensated = renderIdentity (1.0, false);
+    auto maxIdentityError = 0.0;
+    for (size_t i = 32; i < plain.size(); ++i)
+        maxIdentityError = std::max (maxIdentityError,
+            std::abs (static_cast<double> (plain[i] - compensated[i])));
+    if (maxIdentityError > 2.0e-6)
+    {
+        std::cerr << "Compansion reciprocal did not cancel through the latency-free identity chain: "
+                  << maxIdentityError << '\n';
+        return 7;
+    }
+
+    const auto oversampledPlain = renderIdentity (0.0, true);
+    const auto oversampledCompensated = renderIdentity (1.0, true);
+    auto averagePlain = 0.0;
+    auto averageCompensated = 0.0;
+    for (size_t i = oversampledPlain.size() - 1024; i < oversampledPlain.size(); ++i)
+    {
+        averagePlain += oversampledPlain[i];
+        averageCompensated += oversampledCompensated[i];
+    }
+    averagePlain /= 1024.0;
+    averageCompensated /= 1024.0;
+    if (! std::isfinite (averageCompensated)
+        || ! close (averagePlain, averageCompensated, 2.0e-3))
+    {
+        std::cerr << "Oversampled gain reciprocal was not aligned: "
+                  << averagePlain << " versus " << averageCompensated << '\n';
+        return 8;
+    }
+    if (! offsetSilenceRemainsFinite())
+    {
+        std::cerr << "A nonzero transfer-curve offset became non-finite at silence.\n";
+        return 11;
+    }
+
+    const auto lowGain = CompansionEnvelope {}.nextGain (
+        std::numeric_limits<double>::quiet_NaN(), 1.0, attack, release);
+    if (! std::isfinite (lowGain))
+        return 9;
+
+    std::cout << "Compansion detector, gain bounds, time constants, unity mode, and reciprocal alignment passed.\n";
+    return 0;
+}

@@ -76,6 +76,9 @@ private:
     std::atomic<float>* oversamplingParameter = nullptr;
     std::atomic<float>* normalizeTCParameter = nullptr;
     std::atomic<float>* normalizeEveryStageParameter = nullptr;
+    std::atomic<float>* levelIndependenceParameter = nullptr;
+    std::atomic<float>* compansionAttackParameter = nullptr;
+    std::atomic<float>* compansionReleaseParameter = nullptr;
 
     std::array<std::atomic<float>, 26> normalizationMailbox {};
     std::atomic<bool> normalizationMailboxRmsEnabled { false };

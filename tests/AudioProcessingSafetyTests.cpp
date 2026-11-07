@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -204,6 +205,39 @@ int main()
     if (uiProcessor.getTransferCurveParameters().normalizeTC
         || uiProcessor.getTransferCurveParameters().normalizeEveryStage)
         return 50;
+    for (const auto* id : { "levelIndependence", "compansionAttackMs", "compansionReleaseMs" })
+        if (uiProcessor.parameters.getParameter (id) == nullptr)
+            return 60;
+    auto* levelParameter = uiProcessor.parameters.getParameter ("levelIndependence");
+    auto* attackParameter = dynamic_cast<juce::RangedAudioParameter*> (
+        uiProcessor.parameters.getParameter ("compansionAttackMs"));
+    auto* releaseParameter = dynamic_cast<juce::RangedAudioParameter*> (
+        uiProcessor.parameters.getParameter ("compansionReleaseMs"));
+    if (std::abs (uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load()) > 1.0e-7f
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load() - 5.0f) > 1.0e-6f
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load() - 150.0f) > 1.0e-4f
+        || std::abs (attackParameter->convertFrom0to1 (0.0f) - 1.0f) > 1.0e-6f
+        || std::abs (attackParameter->convertFrom0to1 (0.5f) - std::sqrt (250.0f)) > 5.0e-4f
+        || std::abs (attackParameter->convertFrom0to1 (1.0f) - 250.0f) > 1.0e-4f
+        || std::abs (releaseParameter->convertFrom0to1 (0.0f) - 10.0f) > 1.0e-5f
+        || std::abs (releaseParameter->convertFrom0to1 (0.5f) - 100.0f) > 1.0e-4f
+        || std::abs (releaseParameter->convertFrom0to1 (1.0f) - 1000.0f) > 1.0e-3f
+        || attackParameter->getNormalisableRange().interval != 0.0f
+        || releaseParameter->getNormalisableRange().interval != 0.0f
+        || levelParameter->getNormalisableRange().interval != 0.0f)
+    {
+        std::cerr << std::setprecision (10)
+                  << "Compansion parameter defaults, mappings, or continuous ranges are incorrect: "
+                  << uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load() << ' '
+                  << uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load() << ' '
+                  << uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load() << ' '
+                  << attackParameter->convertFrom0to1 (0.5f) << ' '
+                  << releaseParameter->convertFrom0to1 (0.5f) << ' '
+                  << attackParameter->getNormalisableRange().interval << ' '
+                  << releaseParameter->getNormalisableRange().interval << ' '
+                  << levelParameter->getNormalisableRange().interval << '\n';
+        return 61;
+    }
 
     auto* frequencyParameter = uiProcessor.parameters.getParameter ("frequency");
     if (std::abs (frequencyParameter->convertFrom0to1 (0.0f) - 0.1f) > 1.0e-6f
@@ -265,6 +299,11 @@ int main()
         if (findEditableValue (parameterID) == nullptr
             || ! findEditableValue (parameterID)->isEditableOnSingleClick())
             return 19;
+    for (const auto* parameterID : { "levelIndependence", "compansionAttackMs",
+                                    "compansionReleaseMs" })
+        if (findEditableValue (parameterID) == nullptr
+            || ! findEditableValue (parameterID)->isEditableOnSingleClick())
+            return 62;
     if (! findEditableValue ("amountValue")->isEditableOnSingleClick())
         return 32;
 
@@ -318,6 +357,9 @@ int main()
     setHostFloat ("frequency", 98.5f);
     setHostFloat ("linearSegments", 8.0f);
     setHostFloat ("linearMaxDeviation", 0.91f);
+    setHostFloat ("levelIndependence", 0.37f);
+    setHostFloat ("compansionAttackMs", 12.345f);
+    setHostFloat ("compansionReleaseMs", 456.789f);
     if (! waitForPrepared ([&] (const auto& p)
         {
             const auto latest = uiProcessor.getTransferCurveParameters();
@@ -340,14 +382,22 @@ int main()
     restoredNormalizationProcessor.setStateInformation (savedNormalizationState.getData(),
         static_cast<int> (savedNormalizationState.getSize()));
     auto restoredNormalization = restoredNormalizationProcessor.getTransferCurveParameters();
-    if (! restoredNormalization.normalizeTC || ! restoredNormalization.normalizeEveryStage)
+    if (! restoredNormalization.normalizeTC || ! restoredNormalization.normalizeEveryStage
+        || std::abs (restoredNormalizationProcessor.parameters.getRawParameterValue (
+                "levelIndependence")->load() - 0.37f) > 1.0e-6f
+        || std::abs (restoredNormalizationProcessor.parameters.getRawParameterValue (
+                "compansionAttackMs")->load() - 12.345f) > 1.0e-4f
+        || std::abs (restoredNormalizationProcessor.parameters.getRawParameterValue (
+                "compansionReleaseMs")->load() - 456.789f) > 1.0e-3f)
         return 54;
 
     auto oldState = uiProcessor.parameters.copyState();
     for (int i = oldState.getNumChildren() - 1; i >= 0; --i)
     {
         const auto id = oldState.getChild (i).getProperty ("id").toString();
-        if (id == "normalizeTC" || id == "normalizeEveryStage")
+        if (id == "normalizeTC" || id == "normalizeEveryStage"
+            || id == "levelIndependence" || id == "compansionAttackMs"
+            || id == "compansionReleaseMs")
             oldState.removeChild (i, nullptr);
     }
     juce::MemoryBlock legacyState;
@@ -357,9 +407,19 @@ int main()
     legacyProcessor.setStateInformation (legacyState.getData(),
         static_cast<int> (legacyState.getSize()));
     if (legacyProcessor.getTransferCurveParameters().normalizeTC
-        || legacyProcessor.getTransferCurveParameters().normalizeEveryStage)
+        || legacyProcessor.getTransferCurveParameters().normalizeEveryStage
+        || std::abs (legacyProcessor.parameters.getRawParameterValue (
+                "levelIndependence")->load()) > 1.0e-7f
+        || std::abs (legacyProcessor.parameters.getRawParameterValue (
+                "compansionAttackMs")->load() - 5.0f) > 1.0e-6f
+        || std::abs (legacyProcessor.parameters.getRawParameterValue (
+                "compansionReleaseMs")->load() - 150.0f) > 1.0e-4f)
     {
-        std::cerr << "Missing normalization switches in older state did not default off.\n";
+        std::cerr << "Missing normalization switches or compansion parameters in older state did not default: "
+                  << std::setprecision (10)
+                  << legacyProcessor.parameters.getRawParameterValue ("levelIndependence")->load() << ' '
+                  << legacyProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load() << ' '
+                  << legacyProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load() << '\n';
         return 55;
     }
 
@@ -373,6 +433,12 @@ int main()
         std::cerr << "Frequency numeric entry was quantized or failed to synchronize.\n";
         return 48;
     }
+
+    auto* attackValue = findEditableValue ("compansionAttackMs");
+    if (! enterText (*attackValue, "13.7")
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load()
+                     - 13.7f) > 1.0e-4f)
+        return 63;
 
     amountValue->showEditor();
     if (auto* textEditor = amountValue->getCurrentTextEditor())
@@ -565,6 +631,10 @@ int main()
             before[i] = uiProcessor.parameters.getRawParameterValue (allSliderIDs[i])->load();
         const auto normalizeTCBefore = uiProcessor.getTransferCurveParameters().normalizeTC;
         const auto normalizeStagesBefore = uiProcessor.getTransferCurveParameters().normalizeEveryStage;
+        const std::array<float, 3> compansionBefore {
+            uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load(),
+            uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load(),
+            uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load() };
         auto* button = findNamedButton (buttonName);
         if (button == nullptr || button->getButtonText() != "Rand")
             return false;
@@ -581,7 +651,13 @@ int main()
         }
         const auto parameters = uiProcessor.getTransferCurveParameters();
         return changedInSection && parameters.normalizeTC == normalizeTCBefore
-            && parameters.normalizeEveryStage == normalizeStagesBefore;
+            && parameters.normalizeEveryStage == normalizeStagesBefore
+            && std::abs (uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load()
+                         - compansionBefore[0]) < 1.0e-7f
+            && std::abs (uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load()
+                         - compansionBefore[1]) < 1.0e-5f
+            && std::abs (uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load()
+                         - compansionBefore[2]) < 1.0e-4f;
     };
 
     if (! sectionRandomizerWorks ("randomizeLinear",
@@ -603,6 +679,9 @@ int main()
         || std::abs (resetCurve.linearDeviation) > 1.0e-6
         || resetCurve.linearSegments != 3 || std::abs (resetCurve.linearMaxDeviation) > 1.0e-6
         || ! resetCurve.normalizeTC || ! resetCurve.normalizeEveryStage
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load()) > 1.0e-7f
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load() - 5.0f) > 1.0e-5f
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load() - 150.0f) > 1.0e-4f
         || std::any_of (resetCurve.linearRandomFractions.begin(),
                         resetCurve.linearRandomFractions.end(), [] (double value) { return value != 0.0; }))
     {
@@ -624,6 +703,13 @@ int main()
     const auto normalizeTCBeforeGlobal = uiProcessor.getTransferCurveParameters().normalizeTC;
     const auto normalizeStagesBeforeGlobal = uiProcessor.getTransferCurveParameters().normalizeEveryStage;
     const auto amountBeforeGlobal = uiProcessor.parameters.getRawParameterValue ("amount")->load();
+    setHostFloat ("levelIndependence", 0.31f);
+    setHostFloat ("compansionAttackMs", 9.876f);
+    setHostFloat ("compansionReleaseMs", 321.123f);
+    const std::array<float, 3> compansionBeforeGlobalRandomize {
+        uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load(),
+        uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load(),
+        uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load() };
     randomizeButton->onClick();
     const auto randomizedCurve = uiProcessor.getTransferCurveParameters();
     auto globalRandomizeChangedSlider = false;
@@ -641,6 +727,12 @@ int main()
         || randomizedCurve.normalizeEveryStage != normalizeStagesBeforeGlobal
         || std::abs (uiProcessor.parameters.getRawParameterValue ("amount")->load()
                      - amountBeforeGlobal) > 1.0e-7f
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load()
+                     - compansionBeforeGlobalRandomize[0]) > 1.0e-7f
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load()
+                     - compansionBeforeGlobalRandomize[1]) > 1.0e-5f
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load()
+                     - compansionBeforeGlobalRandomize[2]) > 1.0e-4f
         || ! globalRandomizeChangedSlider)
     {
         std::cerr << "Randomize did not randomize Linear controls and select random mode.\n";

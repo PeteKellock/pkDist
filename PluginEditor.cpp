@@ -42,6 +42,11 @@ constexpr std::array<float, 4> linearParameterMinimums { 0.001f, -1.0f, 3.0f, 0.
 constexpr std::array<float, 4> linearParameterMaximums { 0.999f, 1.0f, 8.0f, 1.0f };
 constexpr std::array<float, 4> linearParameterSteps { 0.001f, 0.001f, 1.0f, 0.001f };
 constexpr std::array<float, 4> linearParameterDefaults { 0.5f, 0.0f, 3.0f, 0.0f };
+constexpr std::array<const char*, 3> compansionParameterIDs
+    { "levelIndependence", "compansionAttackMs", "compansionReleaseMs" };
+constexpr std::array<const char*, 3> compansionParameterNames
+    { "Level Independence", "Attack (ms)", "Release (ms)" };
+constexpr std::array<float, 3> compansionParameterDefaults { 0.0f, 5.0f, 150.0f };
 
 bool sameParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -543,6 +548,55 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         makeValueLabelEditable (linearValueLabels[i], slider, false,
                                [this, i] { linearSliders[i].onValueChange(); });
     }
+
+    for (size_t i = 0; i < compansionSliders.size(); ++i)
+    {
+        auto& slider = compansionSliders[i];
+        slider.setSliderStyle (juce::Slider::LinearHorizontal);
+        slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        auto* parameter = dynamic_cast<juce::RangedAudioParameter*> (
+            pluginProcessor.parameters.getParameter (compansionParameterIDs[i]));
+        if (parameter != nullptr)
+        {
+            const auto& range = parameter->getNormalisableRange();
+            slider.setRange (range.start, range.end, range.interval);
+            if (i > 0)
+            {
+                const auto start = static_cast<double> (range.start);
+                const auto end = static_cast<double> (range.end);
+                slider.setNormalisableRange ({ start, end,
+                    [start, end] (double, double, double proportion)
+                    {
+                        return start * std::pow (end / start, proportion);
+                    },
+                    [start, end] (double, double, double value)
+                    {
+                        value = juce::jlimit (start, end, value);
+                        return std::log (value / start) / std::log (end / start);
+                    }});
+            }
+        }
+        compansionLabels[i].setText (compansionParameterNames[i], juce::dontSendNotification);
+        compansionLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (15.0f))));
+        compansionLabels[i].setJustificationType (juce::Justification::centredLeft);
+        compansionValueLabels[i].setJustificationType (juce::Justification::centredRight);
+        compansionValueLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (16.0f))));
+        compansionValueLabels[i].setName (compansionParameterIDs[i]);
+        addAndMakeVisible (compansionLabels[i]);
+        addAndMakeVisible (compansionValueLabels[i]);
+        addAndMakeVisible (slider);
+        compansionSliderAttachments[i] = std::make_unique<
+            juce::AudioProcessorValueTreeState::SliderAttachment> (
+                pluginProcessor.parameters, compansionParameterIDs[i], slider);
+        slider.onValueChange = [this, i]
+        {
+            compansionValueLabels[i].setDisplayText (
+                juce::String (compansionSliders[i].getValue(), 2));
+        };
+        slider.onValueChange();
+        makeValueLabelEditable (compansionValueLabels[i], slider, false,
+            [this, i] { compansionSliders[i].onValueChange(); });
+    }
     updateReversalControlState();
 
     rmsToggle.setButtonText ("Normalize (RMS)");
@@ -627,6 +681,9 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
             sliders[i].setValue (parameterDefaults[i], juce::sendNotificationSync);
         for (size_t i = 0; i < linearSliders.size(); ++i)
             linearSliders[i].setValue (linearParameterDefaults[i], juce::sendNotificationSync);
+        for (size_t i = 0; i < compansionSliders.size(); ++i)
+            compansionSliders[i].setValue (compansionParameterDefaults[i],
+                                           juce::sendNotificationSync);
         pluginProcessor.setLinearCurveMode (LinearCurveMode::twoSegment);
         pluginProcessor.resetLinearRandomFractions();
     };
@@ -893,6 +950,26 @@ void PkDistAudioProcessorEditor::resized()
     const auto globalButtonGap = ui (6);
     const auto globalButtonX = optionsArea.getRight() - globalButtonWidth;
     const auto globalButtonY = optionsArea.getY() + ui (3);
+
+    const auto compansionClusterWidth = ui (400);
+    const auto compansionClusterGap = ui (10);
+    const auto compansionClusterX = globalButtonX - compansionClusterGap
+                                  - compansionClusterWidth;
+    const auto compansionLabelWidth = ui (138);
+    const auto compansionValueWidth = ui (64);
+    const auto compansionColumnGap = ui (6);
+    for (size_t i = 0; i < compansionSliders.size(); ++i)
+    {
+        auto row = juce::Rectangle<int> (
+            compansionClusterX, optionsArea.getY() + static_cast<int> (i) * ui (40),
+            compansionClusterWidth, ui (36));
+        compansionLabels[i].setBounds (row.removeFromLeft (compansionLabelWidth));
+        row.removeFromLeft (compansionColumnGap);
+        compansionValueLabels[i].setBounds (row.removeFromRight (compansionValueWidth));
+        row.removeFromRight (compansionColumnGap);
+        compansionSliders[i].setBounds (row.reduced (0, ui (7)));
+    }
+
     randomizeButton.setBounds (globalButtonX, globalButtonY,
                                globalButtonWidth, globalButtonHeight);
     resetButton.setBounds (globalButtonX, globalButtonY + globalButtonHeight + globalButtonGap,

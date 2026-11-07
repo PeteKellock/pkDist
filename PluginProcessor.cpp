@@ -90,6 +90,9 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     oversamplingParameter = parameters.getRawParameterValue ("oversampling4x");
     normalizeTCParameter = parameters.getRawParameterValue ("normalizeTC");
     normalizeEveryStageParameter = parameters.getRawParameterValue ("normalizeEveryStage");
+    levelIndependenceParameter = parameters.getRawParameterValue ("levelIndependence");
+    compansionAttackParameter = parameters.getRawParameterValue ("compansionAttackMs");
+    compansionReleaseParameter = parameters.getRawParameterValue ("compansionReleaseMs");
 
     for (size_t i = 0; i < curveParameterIDs.size(); ++i)
         curveParameters[i] = parameters.getRawParameterValue (curveParameterIDs[i]);
@@ -140,6 +143,28 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
             value = juce::jlimit (start, end, value);
             return std::log (value / start) / std::log (end / start);
         });
+    const auto attackRange = juce::NormalisableRange<float> (
+        1.0f, 250.0f,
+        [] (float start, float end, float proportion)
+        {
+            return start * std::pow (end / start, proportion);
+        },
+        [] (float start, float end, float value)
+        {
+            value = juce::jlimit (start, end, value);
+            return std::log (value / start) / std::log (end / start);
+        });
+    const auto releaseRange = juce::NormalisableRange<float> (
+        10.0f, 1000.0f,
+        [] (float start, float end, float proportion)
+        {
+            return start * std::pow (end / start, proportion);
+        },
+        [] (float start, float end, float value)
+        {
+            value = juce::jlimit (start, end, value);
+            return std::log (value / start) / std::log (end / start);
+        });
 
     addFloat ("a2", "a2", -1.0f, 1.0f, 0.01f, 0.0f);
     addFloat ("a3", "a3", -1.0f, 1.0f, 0.01f, 0.0f);
@@ -161,6 +186,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     addFloat ("linearDeviation", "Deviation", -1.0f, 1.0f, 0.001f, 0.0f);
     addFloat ("linearSegments", "# of Segments", 3.0f, 8.0f, 1.0f, 3.0f);
     addFloat ("linearMaxDeviation", "Max Deviation", 0.0f, 1.0f, 0.001f, 0.0f);
+    addFloat ("levelIndependence", "Level Independence", 0.0f, 1.0f, 0.0f, 0.0f);
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "compansionAttackMs", 1 }, "Compansion Attack", attackRange, 5.0f));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "compansionReleaseMs", 1 }, "Compansion Release", releaseRange,
+        150.0f));
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "rmsNormalize", 1 }, "Normalize (RMS)", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (
@@ -180,6 +211,9 @@ void PkDistAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     PkDistDspTargets initialTargets;
     initialTargets.curve = getTransferCurveParameters();
     initialTargets.preparedCurve = getPreparedTransferCurve();
+    initialTargets.compansion.levelIndependence = levelIndependenceParameter->load();
+    initialTargets.compansion.attackMilliseconds = compansionAttackParameter->load();
+    initialTargets.compansion.releaseMilliseconds = compansionReleaseParameter->load();
     initialTargets.amount = amountParameter->load();
     initialTargets.dcMix = removeDcParameter->load();
     initialTargets.oversamplingEnabled = oversamplingParameter->load() >= 0.5f;
@@ -226,6 +260,12 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     PkDistDspTargets targets;
     targets.curve = rawSnapshot;
     targets.preparedCurve = preparedSnapshot;
+    targets.compansion.levelIndependence = levelIndependenceParameter->load (
+        std::memory_order_relaxed);
+    targets.compansion.attackMilliseconds = compansionAttackParameter->load (
+        std::memory_order_relaxed);
+    targets.compansion.releaseMilliseconds = compansionReleaseParameter->load (
+        std::memory_order_relaxed);
     targets.amount = amountParameter->load (std::memory_order_relaxed);
     targets.normalizationGain = normalizationTarget;
     targets.dcMix = removeDcParameter->load (std::memory_order_relaxed);

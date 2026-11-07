@@ -1,6 +1,7 @@
 #pragma once
 
 #include "TransferCurve.h"
+#include "Compansion.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
@@ -11,6 +12,7 @@ struct PkDistDspTargets
 {
     TransferCurveParameters curve;
     PreparedTransferCurve preparedCurve;
+    CompansionParameters compansion;
     float amount = 0.0f;
     float normalizationGain = 1.0f;
     float dcMix = 0.0f;
@@ -45,6 +47,7 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> oversamplingMix;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> curveTransitionMix;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> oversampledCurveTransitionMix;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedLevelIndependence;
     PreparedTransferCurve currentPreparedCurve;
     PreparedTransferCurve transitionFromCurve;
     PreparedTransferCurve transitionToCurve;
@@ -57,9 +60,14 @@ private:
         juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true };
     juce::AudioBuffer<float> oversampledWetBuffer;
     std::array<juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None>, 4> alignmentDelays;
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> gainAlignmentDelay;
+    juce::AudioBuffer<float> preCompandedBuffer;
+    juce::AudioBuffer<float> compansionGainBuffers;
+    CompansionEnvelope compansionEnvelope;
     std::array<float, 2> previousDcInput {};
     std::array<float, 2> previousDcOutput {};
     float dcFilterCoefficient = 0.0f;
+    double processingSampleRate = 44100.0;
     int fixedLatencySamples = 0;
     int preparedBlockSize = 1;
     int preparedChannels = 2;
