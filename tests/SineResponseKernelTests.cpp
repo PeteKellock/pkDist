@@ -1,10 +1,12 @@
 #include "../PluginProcessor.h"
 #include "../SineResponseWorker.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <thread>
 
@@ -13,6 +15,53 @@ namespace
 constexpr double sampleRate = 48000.0;
 constexpr int blockSize = 256;
 constexpr size_t pointCount = 513;
+constexpr size_t samplesPerCycle = 256;
+
+size_t warmupSamplesFor (double attackMilliseconds, double releaseMilliseconds)
+{
+    constexpr auto pi = 3.14159265358979323846;
+    constexpr auto dcCutoffHz = 5.0;
+    constexpr auto parameterAndGainSmoothingSeconds = 0.02;
+    constexpr auto settlingTimeConstants = 10.0;
+    const auto slowestTimeConstant = std::max ({
+        1.0 / (2.0 * pi * dcCutoffHz), attackMilliseconds * 0.001,
+        releaseMilliseconds * 0.001, parameterAndGainSmoothingSeconds });
+    const auto settlingSamples = settlingTimeConstants * slowestTimeConstant * sampleRate;
+    return static_cast<size_t> (std::ceil (settlingSamples / samplesPerCycle)) * samplesPerCycle;
+}
+
+struct WaveformStats
+{
+    double mean = 0.0;
+    double minimum = 0.0;
+    double maximum = 0.0;
+    double meanCycleDifference = 0.0;
+    double maxCycleDifference = 0.0;
+};
+
+WaveformStats getWaveformStats (const std::array<float, pointCount>& waveform)
+{
+    auto stats = WaveformStats {};
+    stats.minimum = std::numeric_limits<double>::infinity();
+    stats.maximum = -std::numeric_limits<double>::infinity();
+    for (size_t i = 0; i < 2 * samplesPerCycle; ++i)
+    {
+        const auto value = static_cast<double> (waveform[i]);
+        stats.mean += value;
+        stats.minimum = std::min (stats.minimum, value);
+        stats.maximum = std::max (stats.maximum, value);
+    }
+    for (size_t i = 0; i < samplesPerCycle; ++i)
+    {
+        const auto difference = std::abs (static_cast<double> (waveform[i])
+            - static_cast<double> (waveform[i + samplesPerCycle]));
+        stats.meanCycleDifference += difference;
+        stats.maxCycleDifference = std::max (stats.maxCycleDifference, difference);
+    }
+    stats.mean /= static_cast<double> (2 * samplesPerCycle);
+    stats.meanCycleDifference /= static_cast<double> (samplesPerCycle);
+    return stats;
+}
 
 void setFloatParameter (PkDistAudioProcessor& processor, const char* parameterID, float value)
 {
@@ -72,10 +121,9 @@ std::array<float, pointCount> renderLive (bool oversampling)
 
     processor.prepareToPlay (sampleRate, blockSize);
     const auto twoPi = 2.0 * std::acos (-1.0);
-    constexpr int samplesPerCycle = 256;
-    constexpr double settlingTimeConstants = 10.0;
-    const auto warmupSamples = static_cast<size_t> (std::ceil (
-        settlingTimeConstants * sampleRate / (twoPi * 5.0 * samplesPerCycle))) * samplesPerCycle;
+    constexpr auto attackMilliseconds = 5.0;
+    constexpr auto releaseMilliseconds = 150.0;
+    const auto warmupSamples = warmupSamplesFor (attackMilliseconds, releaseMilliseconds);
     std::array<float, pointCount> result {};
 
     while (static_cast<size_t> (inputOffset) < warmupSamples + pointCount)
@@ -170,6 +218,8 @@ int main()
         offRequest.amount = 0.68f;
         offRequest.dcMix = 1.0f;
         offRequest.compansion.levelIndependence = 0.8;
+        offRequest.compansion.attackMilliseconds = 5.0;
+        offRequest.compansion.releaseMilliseconds = 150.0;
 
         auto onRequest = offRequest;
         onRequest.generation = 2;
@@ -201,6 +251,85 @@ int main()
             std::cerr << "Independent graph kernel state was not reset deterministically.\n";
             return 3;
         }
+
+        auto screenshotRequest = offRequest;
+        screenshotRequest.generation = 6;
+        auto& screenshotCurve = screenshotRequest.preparedCurve.parameters;
+        screenshotCurve.a1 = 0.23;
+        screenshotCurve.a2 = 0.85;
+        screenshotCurve.a3 = -0.17;
+        screenshotCurve.a4 = -0.07;
+        screenshotCurve.a5 = 0.96;
+        screenshotCurve.linearPosition = 0.032;
+        screenshotCurve.linearDeviation = -0.150;
+        screenshotCurve.linearSegments = 6;
+        screenshotCurve.linearMaxDeviation = 0.614;
+        screenshotCurve.depth = 0.86;
+        screenshotCurve.frequency = 1.44;
+        screenshotCurve.phaseDegrees = 29.0;
+        screenshotCurve.clippingAmount = 0.95;
+        screenshotCurve.threshold = 0.90;
+        screenshotCurve.singleCurve = 0.25;
+        screenshotCurve.splitCurve = 18.10;
+        screenshotCurve.upperHalfReversal = 0.24;
+        screenshotCurve.lowerHalfReversal = 0.63;
+        screenshotCurve.expLogMix = 0.68;
+        screenshotRequest.preparedCurve = prepareTransferCurve (screenshotCurve, 6);
+        screenshotRequest.preparedCurve.rmsGain = calculateTransferCurveGain (
+            screenshotRequest.preparedCurve);
+        screenshotRequest.amount = 1.0f;
+        screenshotRequest.dcMix = 1.0f;
+        screenshotRequest.oversamplingEnabled = true;
+        screenshotRequest.compansion.levelIndependence = 1.0;
+        screenshotRequest.compansion.attackMilliseconds = 9.93;
+        screenshotRequest.compansion.releaseMilliseconds = 59.52;
+
+        const auto screenshotResult = requestResponse (workerOn, screenshotRequest);
+        const auto screenshotStats = getWaveformStats (screenshotResult.waveform);
+        std::cout << "Screenshot settings settled sine mean/min/max/cycle diff: "
+                  << screenshotStats.mean << ' ' << screenshotStats.minimum << ' '
+                  << screenshotStats.maximum << ' ' << screenshotStats.maxCycleDifference << '\n';
+        if (std::abs (screenshotStats.mean) > 1.0e-3
+            || screenshotStats.maxCycleDifference > 1.0e-3)
+        {
+            std::cerr << "Sine response did not settle at the screenshot LI settings.\n";
+            return 6;
+        }
+
+        auto maximumReleaseRequest = screenshotRequest;
+        maximumReleaseRequest.generation = 7;
+        maximumReleaseRequest.compansion.releaseMilliseconds = 1000.0;
+        const auto maximumReleaseResult = requestResponse (workerOn, maximumReleaseRequest);
+        const auto maximumReleaseStats = getWaveformStats (maximumReleaseResult.waveform);
+        std::cout << "Maximum LI release settled sine mean/min/max/cycle diff: "
+                  << maximumReleaseStats.mean << ' ' << maximumReleaseStats.minimum << ' '
+                  << maximumReleaseStats.maximum << ' '
+                  << maximumReleaseStats.maxCycleDifference << '\n';
+        if (std::abs (maximumReleaseStats.mean) > 1.0e-3
+            || maximumReleaseStats.maxCycleDifference > 1.0e-3)
+        {
+            std::cerr << "Sine response did not settle at maximum LI release.\n";
+            return 7;
+        }
+
+        auto inFlightMaximumRelease = maximumReleaseRequest;
+        inFlightMaximumRelease.generation = 8;
+        workerOn.submit (inFlightMaximumRelease);
+        std::this_thread::sleep_for (std::chrono::milliseconds (50));
+        auto changedRequest = screenshotRequest;
+        changedRequest.generation = 9;
+        changedRequest.amount = 0.9f;
+        const auto changeStart = std::chrono::steady_clock::now();
+        const auto changedResult = requestResponse (workerOn, changedRequest);
+        const auto changeTime = std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now() - changeStart).count();
+        if (changedResult.generation != changedRequest.generation)
+        {
+            std::cerr << "Sine response did not publish the latest control state.\n";
+            return 8;
+        }
+        std::cout << "Latest Sine Response after a maximum-release render: "
+                  << changeTime << " ms\n";
 
         auto rapidOff = offRequest;
         rapidOff.generation = 4;

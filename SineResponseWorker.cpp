@@ -1,5 +1,6 @@
 #include "SineResponseWorker.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace
@@ -92,7 +93,16 @@ SineResponseResult SineResponseWorker::render (const SineResponseRequest& reques
 
     const auto twoPi = 2.0 * std::acos (-1.0);
     constexpr double settlingTimeConstants = 10.0;
-    const auto settlingSamples = settlingTimeConstants * sampleRate / (twoPi * 5.0);
+    constexpr double dcCutoffHz = 5.0;
+    constexpr double parameterAndGainSmoothingSeconds = 0.02;
+    const auto dcFilterTimeConstant = 1.0 / (twoPi * dcCutoffHz);
+    const auto attackTimeConstant = std::max (
+        0.0, request.compansion.attackMilliseconds * 0.001);
+    const auto releaseTimeConstant = std::max (
+        0.0, request.compansion.releaseMilliseconds * 0.001);
+    const auto slowestTimeConstant = std::max ({ dcFilterTimeConstant,
+        attackTimeConstant, releaseTimeConstant, parameterAndGainSmoothingSeconds });
+    const auto settlingSamples = settlingTimeConstants * slowestTimeConstant * sampleRate;
     const auto settlingCycles = static_cast<size_t> (
         std::ceil (settlingSamples / static_cast<double> (samplesPerCycle)));
     const auto warmupSamples = settlingCycles * static_cast<size_t> (samplesPerCycle);
