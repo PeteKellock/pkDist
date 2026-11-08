@@ -68,6 +68,34 @@ bool offsetSilenceRemainsFinite()
     }
     return sawOffset;
 }
+
+float renderWithRmsGain (bool normalizeTC, bool normalizeEveryStage)
+{
+    constexpr int blockSize = 64;
+    PkDistDspTargets targets;
+    targets.amount = 1.0f;
+    targets.normalizationGain = 1.5f;
+    targets.curve.normalizeTC = normalizeTC;
+    targets.curve.normalizeEveryStage = normalizeEveryStage;
+    targets.preparedCurve = prepareTransferCurve (targets.curve);
+    targets.preparedCurve.rmsGain = 1.5;
+
+    PkDistDspKernel kernel;
+    kernel.prepare (48000.0, blockSize, 2, targets);
+    auto last = 0.0f;
+    for (int block = 0; block < 16; ++block)
+    {
+        juce::AudioBuffer<float> buffer (2, blockSize);
+        for (int sample = 0; sample < blockSize; ++sample)
+        {
+            buffer.setSample (0, sample, 0.1f);
+            buffer.setSample (1, sample, -0.1f);
+        }
+        kernel.process (buffer, 2, targets);
+        last = buffer.getSample (0, blockSize - 1);
+    }
+    return last;
+}
 }
 
 int main()
@@ -184,6 +212,19 @@ int main()
     {
         std::cerr << "A nonzero transfer-curve offset became non-finite at silence.\n";
         return 11;
+    }
+
+    const auto expectedRmsOutput = 0.15;
+    for (const auto mode : { std::pair { false, false }, std::pair { true, false },
+                             std::pair { false, true }, std::pair { true, true } })
+    {
+        const auto output = renderWithRmsGain (mode.first, mode.second);
+        if (! close (output, expectedRmsOutput, 2.0e-5))
+        {
+            std::cerr << "RMS level compensation was not applied once with TC mode "
+                      << mode.first << ", " << mode.second << ": " << output << '\n';
+            return 18;
+        }
     }
 
     const auto lowGain = CompansionEnvelope {}.nextGain (

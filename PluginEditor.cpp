@@ -609,7 +609,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     }
     updateReversalControlState();
 
-    rmsToggle.setButtonText ("Normalize (RMS)");
+    rmsToggle.setButtonText ("RMS Level Compensation");
     dcToggle.setButtonText ("Remove DC");
     dcToggle.setTooltip ("A 5 Hz high-pass filter removes DC and slightly affects very low frequencies.");
     addAndMakeVisible (rmsToggle);
@@ -623,16 +623,17 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     addAndMakeVisible (oversamplingToggle);
     oversamplingAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         pluginProcessor.parameters, "oversampling4x", oversamplingToggle);
-    normalizeTCToggle.setButtonText ("Normalized Final TC");
+    normalizeTCToggle.setButtonText ("Normalize Final TC");
     addAndMakeVisible (normalizeTCToggle);
     normalizeTCAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         pluginProcessor.parameters, "normalizeTC", normalizeTCToggle);
-    normalizeEveryStageToggle.setButtonText ("Normalize Multiple Stages");
+    normalizeEveryStageToggle.setButtonText ("Normalize Multiple TC Stages");
     addAndMakeVisible (normalizeEveryStageToggle);
     normalizeEveryStageAttachment = std::make_unique<
         juce::AudioProcessorValueTreeState::ButtonAttachment> (
             pluginProcessor.parameters, "normalizeEveryStage", normalizeEveryStageToggle);
     dspLoadLabel.setText ("DSP Load: 0.0%", juce::dontSendNotification);
+    dspLoadLabel.setName ("dspLoadReadout");
     dspLoadLabel.setJustificationType (juce::Justification::centredLeft);
     dspLoadLabel.setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
     addAndMakeVisible (dspLoadLabel);
@@ -936,14 +937,14 @@ void PkDistAudioProcessorEditor::resized()
     const auto optionsColumnGap = ui (24);
     const auto toggleY = optionsArea.getY();
     const auto secondColumnX = optionsArea.getX() + firstColumnWidth + optionsColumnGap;
-    rmsToggle.setBounds (optionsArea.getX(), toggleY, firstColumnWidth, ui (38));
-    dcToggle.setBounds (secondColumnX, toggleY, secondColumnWidth, ui (38));
+    oversamplingToggle.setBounds (optionsArea.getX(), toggleY, firstColumnWidth, ui (38));
+    dspLoadLabel.setBounds (secondColumnX, toggleY, secondColumnWidth, ui (38));
     const auto secondRowY = toggleY + ui (40);
-    oversamplingToggle.setBounds (optionsArea.getX(), secondRowY, firstColumnWidth, ui (38));
-    dspLoadLabel.setBounds (secondColumnX, secondRowY, secondColumnWidth, ui (38));
+    normalizeTCToggle.setBounds (optionsArea.getX(), secondRowY, firstColumnWidth, ui (38));
+    normalizeEveryStageToggle.setBounds (secondColumnX, secondRowY, secondColumnWidth, ui (38));
     const auto thirdRowY = toggleY + 2 * ui (40);
-    normalizeTCToggle.setBounds (optionsArea.getX(), thirdRowY, firstColumnWidth, ui (38));
-    normalizeEveryStageToggle.setBounds (secondColumnX, thirdRowY, secondColumnWidth, ui (38));
+    rmsToggle.setBounds (optionsArea.getX(), thirdRowY, firstColumnWidth, ui (38));
+    dcToggle.setBounds (secondColumnX, thirdRowY, secondColumnWidth, ui (38));
 
     const auto sectionRandomizeWidth = ui (62);
     const auto sectionRandomizeHeight = ui (30);

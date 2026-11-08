@@ -223,19 +223,16 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                     if (transitioning)
                     {
                         const auto oldWet = evaluatePreparedTransferCurve (
-                            samples[sample], transitionFromCurve)
-                            * transitionFromCurve.rmsGain;
+                            samples[sample], transitionFromCurve);
                         const auto newWet = evaluatePreparedTransferCurve (
-                            samples[sample], transitionToCurve)
-                            * transitionToCurve.rmsGain;
+                            samples[sample], transitionToCurve);
                         samples[sample] = static_cast<float> (oldWet + curveMix * (newWet - oldWet));
                     }
                     else if (currentPreparedCurve.parameters.normalizeTC
                              || currentPreparedCurve.parameters.normalizeEveryStage)
                     {
                         samples[sample] = static_cast<float> (
-                            evaluatePreparedTransferCurve (samples[sample], currentPreparedCurve)
-                            * currentPreparedCurve.rmsGain);
+                            evaluatePreparedTransferCurve (samples[sample], currentPreparedCurve));
                     }
                     else
                     {
@@ -302,17 +299,15 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                     ? [&]
                       {
                           const auto oldWet = evaluatePreparedTransferCurve (
-                              companded, transitionFromCurve)
-                                            * transitionFromCurve.rmsGain;
+                              companded, transitionFromCurve);
                           const auto newWet = evaluatePreparedTransferCurve (
-                              companded, transitionToCurve)
-                                            * transitionToCurve.rmsGain;
+                              companded, transitionToCurve);
                           return static_cast<float> (oldWet + curveMix * (newWet - oldWet));
                       }()
                     : ((currentPreparedCurve.parameters.normalizeTC
                         || currentPreparedCurve.parameters.normalizeEveryStage)
                         ? static_cast<float> (evaluatePreparedTransferCurve (
-                              companded, currentPreparedCurve) * currentPreparedCurve.rmsGain)
+                              companded, currentPreparedCurve))
                         : static_cast<float> (evaluateTransferCurve (companded, current)));
                 auto& dryAlignment = alignmentDelays[channelIndex * 2];
                 auto& wetAlignment = alignmentDelays[channelIndex * 2 + 1];
@@ -324,19 +319,17 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                     ? oversampledBlock.getChannelPointer (static_cast<size_t> (channel))[sample]
                     : 0.0f;
                 const auto curveOutput = alignedNormalWet + modeMix * (oversampledWet - alignedNormalWet);
-                const auto normalized = transitioning
-                    || currentPreparedCurve.parameters.normalizeTC
-                    || currentPreparedCurve.parameters.normalizeEveryStage
-                    ? curveOutput
-                    : curveOutput * normalizationGain;
-                const auto blocked = normalized - previousDcInput[channelIndex]
-                                   + dcFilterCoefficient * previousDcOutput[channelIndex];
-                previousDcInput[channelIndex] = normalized;
-                previousDcOutput[channelIndex] = blocked;
-                auto processed = normalized + dcMix * (blocked - normalized);
+                auto processed = curveOutput;
                 const auto alignedGain = alignedGains[sample];
                 if (alignedGain > 1.0f)
                     processed /= alignedGain;
+                processed *= normalizationGain;
+
+                const auto blocked = processed - previousDcInput[channelIndex]
+                                   + dcFilterCoefficient * previousDcOutput[channelIndex];
+                previousDcInput[channelIndex] = processed;
+                previousDcOutput[channelIndex] = blocked;
+                processed += dcMix * (blocked - processed);
                 input = alignedDry + amount * (processed - alignedDry);
             }
 

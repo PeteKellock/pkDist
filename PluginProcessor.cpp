@@ -193,7 +193,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
         juce::ParameterID { "compansionReleaseMs", 1 }, "Compansion Release", releaseRange,
         150.0f));
     layout.add (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "rmsNormalize", 1 }, "Normalize (RMS)", false));
+        juce::ParameterID { "rmsNormalize", 1 }, "RMS Level Compensation", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "removeDc", 1 }, "Remove DC Offset", false));
     layout.add (std::make_unique<juce::AudioParameterBool> (

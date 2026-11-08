@@ -284,6 +284,51 @@ int main()
                 return button;
         return nullptr;
     };
+    const auto findToggle = [&editor] (const juce::String& text) -> juce::ToggleButton*
+    {
+        for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+            if (auto* toggle = dynamic_cast<juce::ToggleButton*> (editor->getChildComponent (index));
+                toggle != nullptr && toggle->getButtonText() == text)
+                return toggle;
+        return nullptr;
+    };
+    const auto hasOptionsLayout = [&]
+    {
+        auto* oversampling = findToggle ("Oversampling 4x");
+        auto* finalTC = findToggle ("Normalize Final TC");
+        auto* stageTC = findToggle ("Normalize Multiple TC Stages");
+        auto* rms = findToggle ("RMS Level Compensation");
+        auto* dc = findToggle ("Remove DC");
+        juce::Label* dspLoad = nullptr;
+        for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+            if (auto* label = dynamic_cast<juce::Label*> (editor->getChildComponent (index));
+                label != nullptr && label->getName() == "dspLoadReadout")
+                dspLoad = label;
+        if (oversampling == nullptr || finalTC == nullptr || stageTC == nullptr
+            || rms == nullptr || dc == nullptr || dspLoad == nullptr)
+            return false;
+        return oversampling->getY() == dspLoad->getY()
+            && finalTC->getY() == stageTC->getY()
+            && rms->getY() == dc->getY()
+            && oversampling->getY() < finalTC->getY()
+            && finalTC->getY() < rms->getY()
+            && oversampling->getRight() <= dspLoad->getX()
+            && finalTC->getRight() <= stageTC->getX()
+            && rms->getRight() <= dc->getX();
+    };
+    if (! hasOptionsLayout()
+        || uiProcessor.parameters.getParameter ("rmsNormalize")->getName (128)
+            != "RMS Level Compensation")
+    {
+        std::cerr << "Options labels or three-row layout are incorrect.\n";
+        return 63;
+    }
+    editor->setSize (editor->getWidth() + 100, editor->getHeight());
+    if (! hasOptionsLayout())
+    {
+        std::cerr << "Options controls overlap after resizing the editor.\n";
+        return 64;
+    }
 
     constexpr std::array<const char*, 15> displayedParameterIDs
         { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase",

@@ -43,8 +43,11 @@ void configureParameters (PkDistAudioProcessor& processor, bool oversampling)
     setFloatParameter (processor, "linearPosition", 0.36f);
     setFloatParameter (processor, "linearDeviation", 0.37f);
     setFloatParameter (processor, "amount", 0.68f);
+    setFloatParameter (processor, "levelIndependence", 0.8f);
     setBoolParameter (processor, "removeDc", true);
     setBoolParameter (processor, "rmsNormalize", true);
+    setBoolParameter (processor, "normalizeTC", true);
+    setBoolParameter (processor, "normalizeEveryStage", true);
     setBoolParameter (processor, "oversampling4x", oversampling);
 }
 
@@ -58,7 +61,8 @@ std::array<float, pointCount> renderLive (bool oversampling)
     auto triggerBuffer = juce::AudioBuffer<float> (2, blockSize);
     juce::MidiBuffer triggerMidi;
     processor.processBlock (triggerBuffer, triggerMidi);
-    const auto expectedGain = calculateTransferCurveGain (processor.getTransferCurveParameters());
+    const auto expectedPrepared = prepareTransferCurve (processor.getTransferCurveParameters());
+    const auto expectedGain = calculateTransferCurveGain (expectedPrepared);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (2);
     while (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5
            && std::chrono::steady_clock::now() < deadline)
@@ -159,10 +163,13 @@ int main()
         requestCurve.linearPosition = 0.36;
         requestCurve.linearDeviation = 0.37;
         requestCurve.rmsNormalize = true;
+        requestCurve.normalizeTC = true;
+        requestCurve.normalizeEveryStage = true;
         offRequest.preparedCurve = prepareTransferCurve (requestCurve, 1);
         offRequest.preparedCurve.rmsGain = calculateTransferCurveGain (offRequest.preparedCurve);
         offRequest.amount = 0.68f;
         offRequest.dcMix = 1.0f;
+        offRequest.compansion.levelIndependence = 0.8;
 
         auto onRequest = offRequest;
         onRequest.generation = 2;
