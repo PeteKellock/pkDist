@@ -193,6 +193,7 @@ private:
     std::array<juce::Slider, 3> compansionSliders;
     std::array<juce::Label, 3> compansionLabels;
     std::array<EditableValueLabel, 3> compansionValueLabels;
+    juce::Label compansionHeading;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4>
         linearSliderAttachments;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 3>
@@ -213,8 +214,8 @@ private:
         juce::TextButton { "Reset" }, juce::TextButton { "Reset" },
         juce::TextButton { "Reset" }
     };
-    juce::TextButton resetButton { "Reset" };
-    juce::TextButton randomizeButton { "Randomize" };
+    juce::TextButton resetButton { "Reset All" };
+    juce::TextButton randomizeButton { "Randomize All" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 15> sliderAttachments;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> rmsAttachment;

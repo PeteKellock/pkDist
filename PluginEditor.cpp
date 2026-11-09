@@ -45,8 +45,7 @@ constexpr std::array<float, 4> linearParameterDefaults { 0.5f, 0.0f, 3.0f, 0.0f 
 constexpr std::array<const char*, 3> compansionParameterIDs
     { "levelIndependence", "compansionAttackMs", "compansionReleaseMs" };
 constexpr std::array<const char*, 3> compansionParameterNames
-    { "Level Independence", "Attack (ms)", "Release (ms)" };
-constexpr std::array<float, 3> compansionParameterDefaults { 0.0f, 5.0f, 150.0f };
+    { "Compansion Ratio", "Attack (ms)", "Release (ms)" };
 
 bool sameParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -113,6 +112,22 @@ bool parseDisplayedValue (juce::String text, bool isPercent, double& value)
 
     value = isPercent ? parsed / 100.0 : parsed;
     return std::isfinite (value);
+}
+
+juce::String formatCompansionRatio (double levelIndependence)
+{
+    const auto sliderValue = std::clamp (levelIndependence, 0.0, 1.0);
+    if (sliderValue <= 0.0)
+        return "1:1";
+    if (sliderValue >= 1.0)
+        return "32:1";
+
+    auto ratioText = juce::String (compansionRatioFromSlider (sliderValue), 2);
+    while (ratioText.endsWith ("0"))
+        ratioText = ratioText.dropLastCharacters (1);
+    if (ratioText.endsWith ("."))
+        ratioText = ratioText.dropLastCharacters (1);
+    return ratioText + ":1";
 }
 
 void makeValueLabelEditable (EditableValueLabel& label, juce::Slider& slider,
@@ -564,6 +579,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         auto& slider = compansionSliders[i];
         slider.setSliderStyle (juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        slider.setName (compansionParameterIDs[i]);
         auto* parameter = dynamic_cast<juce::RangedAudioParameter*> (
             pluginProcessor.parameters.getParameter (compansionParameterIDs[i]));
         if (parameter != nullptr)
@@ -587,10 +603,10 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
             }
         }
         compansionLabels[i].setText (compansionParameterNames[i], juce::dontSendNotification);
-        compansionLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (15.0f))));
+        compansionLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
         compansionLabels[i].setJustificationType (juce::Justification::centredLeft);
         compansionValueLabels[i].setJustificationType (juce::Justification::centredRight);
-        compansionValueLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (16.0f))));
+        compansionValueLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (18.0f))));
         compansionValueLabels[i].setName (compansionParameterIDs[i]);
         addAndMakeVisible (compansionLabels[i]);
         addAndMakeVisible (compansionValueLabels[i]);
@@ -600,13 +616,47 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
                 pluginProcessor.parameters, compansionParameterIDs[i], slider);
         slider.onValueChange = [this, i]
         {
-            compansionValueLabels[i].setDisplayText (
-                juce::String (compansionSliders[i].getValue(), 2));
+            if (i == 0)
+                compansionValueLabels[i].setDisplayText (
+                    formatCompansionRatio (compansionSliders[i].getValue()));
+            else
+                compansionValueLabels[i].setDisplayText (
+                    juce::String (compansionSliders[i].getValue(), 2));
         };
         slider.onValueChange();
-        makeValueLabelEditable (compansionValueLabels[i], slider, false,
-            [this, i] { compansionSliders[i].onValueChange(); });
+        if (i == 0)
+        {
+            auto& valueLabel = compansionValueLabels[i];
+            valueLabel.setEditable (true, false, false);
+            valueLabel.onCommit = [this, i] (const juce::String& text)
+            {
+                auto ratioText = text.trim();
+                if (ratioText.endsWith (":1"))
+                    ratioText = ratioText.dropLastCharacters (2).trim();
+                double ratio = 0.0;
+                if (! parseDisplayedValue (ratioText, false, ratio) || ratio <= 0.0)
+                {
+                    compansionSliders[i].onValueChange();
+                    return;
+                }
+                ratio = std::clamp (ratio, 1.0, compansionMaximumRatio);
+                const auto levelIndependence = compansionSliderFromRatio (ratio);
+                compansionSliders[i].setValue (levelIndependence,
+                                               juce::sendNotificationSync);
+                compansionSliders[i].onValueChange();
+            };
+        }
+        else
+        {
+            makeValueLabelEditable (compansionValueLabels[i], slider, false,
+                [this, i] { compansionSliders[i].onValueChange(); });
+        }
     }
+    compansionHeading.setText ("Level Independence", juce::dontSendNotification);
+    compansionHeading.setName ("levelIndependenceHeading");
+    compansionHeading.setFont (juce::Font (juce::FontOptions (uiFont (20.0f)).withStyle ("Bold")));
+    compansionHeading.setJustificationType (juce::Justification::centredLeft);
+    addAndMakeVisible (compansionHeading);
     updateReversalControlState();
 
     rmsToggle.setButtonText ("RMS Level Compensation");
@@ -719,9 +769,6 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
             sliders[i].setValue (parameterDefaults[i], juce::sendNotificationSync);
         for (size_t i = 0; i < linearSliders.size(); ++i)
             linearSliders[i].setValue (linearParameterDefaults[i], juce::sendNotificationSync);
-        for (size_t i = 0; i < compansionSliders.size(); ++i)
-            compansionSliders[i].setValue (compansionParameterDefaults[i],
-                                           juce::sendNotificationSync);
         pluginProcessor.setLinearCurveMode (LinearCurveMode::twoSegment);
         pluginProcessor.resetLinearRandomFractions();
     };
@@ -733,6 +780,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         randomizeLinearSection();
     };
     addAndMakeVisible (resetButton);
+    randomizeButton.setName ("randomizeAll");
     addAndMakeVisible (randomizeButton);
     addAndMakeVisible (graphDisplay);
 
@@ -996,30 +1044,31 @@ void PkDistAudioProcessorEditor::resized()
     const auto globalButtonWidth = ui (150);
     const auto globalButtonHeight = ui (42);
     const auto globalButtonGap = ui (6);
-    const auto globalButtonX = optionsArea.getRight() - globalButtonWidth;
-    const auto globalButtonY = optionsArea.getY() + ui (3);
+    const auto globalButtonsWidth = 2 * globalButtonWidth + globalButtonGap;
+    const auto globalButtonsX = optionsArea.getCentreX() - globalButtonsWidth / 2;
+    const auto globalButtonsY = optionsArea.getY() + ui (3);
 
-    const auto compansionClusterWidth = ui (400);
-    const auto compansionClusterGap = ui (10);
-    const auto compansionClusterX = globalButtonX - compansionClusterGap
-                                  - compansionClusterWidth;
-    const auto compansionLabelWidth = ui (138);
-    const auto compansionValueWidth = ui (64);
+    const auto compansionClusterWidth = ui (440);
+    const auto compansionClusterX = optionsArea.getRight() - compansionClusterWidth;
+    const auto compansionLabelWidth = ui (180);
+    const auto compansionValueWidth = ui (82);
     const auto compansionColumnGap = ui (6);
+    compansionHeading.setBounds (compansionClusterX, optionsArea.getY(),
+                                 compansionClusterWidth, ui (20));
     for (size_t i = 0; i < compansionSliders.size(); ++i)
     {
         auto row = juce::Rectangle<int> (
-            compansionClusterX, optionsArea.getY() + static_cast<int> (i) * ui (40),
-            compansionClusterWidth, ui (36));
+            compansionClusterX, optionsArea.getY() + ui (23) + static_cast<int> (i) * ui (30),
+            compansionClusterWidth, ui (27));
         compansionLabels[i].setBounds (row.removeFromLeft (compansionLabelWidth));
         row.removeFromLeft (compansionColumnGap);
         compansionValueLabels[i].setBounds (row.removeFromRight (compansionValueWidth));
         row.removeFromRight (compansionColumnGap);
-        compansionSliders[i].setBounds (row.reduced (0, ui (7)));
+        compansionSliders[i].setBounds (row.reduced (0, ui (4)));
     }
 
-    randomizeButton.setBounds (globalButtonX, globalButtonY,
-                               globalButtonWidth, globalButtonHeight);
-    resetButton.setBounds (globalButtonX, globalButtonY + globalButtonHeight + globalButtonGap,
+    resetButton.setBounds (globalButtonsX, globalButtonsY,
                            globalButtonWidth, globalButtonHeight);
+    randomizeButton.setBounds (globalButtonsX + globalButtonWidth + globalButtonGap,
+                               globalButtonsY, globalButtonWidth, globalButtonHeight);
 }

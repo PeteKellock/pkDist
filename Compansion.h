@@ -12,6 +12,44 @@ struct CompansionParameters
 
 constexpr double compansionMaximumBoostDb = 60.0;
 constexpr double compansionMaximumGain = 1000.0;
+constexpr double compansionMaximumRatio = 32.0;
+
+inline double compansionRatioExponentFromSlider (double levelIndependence) noexcept
+{
+    const auto sliderValue = std::isfinite (levelIndependence)
+        ? std::clamp (levelIndependence, 0.0, 1.0) : 0.0;
+    return 2.0 * sliderValue * sliderValue * sliderValue
+         + 3.0 * sliderValue * sliderValue;
+}
+
+inline double compansionRatioFromSlider (double levelIndependence) noexcept
+{
+    return std::pow (2.0, compansionRatioExponentFromSlider (levelIndependence));
+}
+
+inline double compansionSliderFromRatio (double ratio) noexcept
+{
+    if (! std::isfinite (ratio))
+        ratio = 1.0;
+    ratio = std::clamp (ratio, 1.0, compansionMaximumRatio);
+    if (ratio <= 1.0)
+        return 0.0;
+    if (ratio >= compansionMaximumRatio)
+        return 1.0;
+
+    const auto targetExponent = std::log2 (ratio);
+    auto lower = 0.0;
+    auto upper = 1.0;
+    for (int iteration = 0; iteration < 48; ++iteration)
+    {
+        const auto midpoint = 0.5 * (lower + upper);
+        if (compansionRatioExponentFromSlider (midpoint) < targetExponent)
+            lower = midpoint;
+        else
+            upper = midpoint;
+    }
+    return 0.5 * (lower + upper);
+}
 
 inline double compansionEnvelopeCoefficient (double milliseconds, double sampleRate) noexcept
 {
@@ -52,7 +90,7 @@ struct CompansionEnvelope
             return 1.0f;
 
         const auto inputDb = 20.0 * std::log10 (value);
-        const auto slope = 1.0 - 0.99 * independence;
+        const auto slope = 1.0 / compansionRatioFromSlider (independence);
         const auto requestedBoostDb = inputDb * (slope - 1.0);
         const auto boostDb = std::clamp (requestedBoostDb, 0.0,
                                          compansionMaximumBoostDb);

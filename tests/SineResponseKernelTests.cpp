@@ -22,7 +22,7 @@ size_t warmupSamplesFor (double attackMilliseconds, double releaseMilliseconds)
     constexpr auto pi = 3.14159265358979323846;
     constexpr auto dcCutoffHz = 5.0;
     constexpr auto parameterAndGainSmoothingSeconds = 0.02;
-    constexpr auto settlingTimeConstants = 10.0;
+    constexpr auto settlingTimeConstants = 20.0;
     const auto slowestTimeConstant = std::max ({
         1.0 / (2.0 * pi * dcCutoffHz), attackMilliseconds * 0.001,
         releaseMilliseconds * 0.001, parameterAndGainSmoothingSeconds });
@@ -310,6 +310,57 @@ int main()
         {
             std::cerr << "Sine response did not settle at maximum LI release.\n";
             return 7;
+        }
+
+        auto reportedScreenshotRequest = screenshotRequest;
+        reportedScreenshotRequest.generation = 10;
+        auto& reportedCurve = reportedScreenshotRequest.preparedCurve.parameters;
+        reportedCurve.a1 = 0.43;
+        reportedCurve.a2 = 0.70;
+        reportedCurve.a3 = 0.77;
+        reportedCurve.a4 = 0.26;
+        reportedCurve.a5 = 0.47;
+        reportedCurve.linearMode = LinearCurveMode::random;
+        reportedCurve.linearPosition = 0.073;
+        reportedCurve.linearDeviation = -0.952;
+        reportedCurve.linearSegments = 6;
+        reportedCurve.linearMaxDeviation = 0.313;
+        reportedCurve.linearRandomFractions = { 0.15, -0.45, 0.75, -0.55, 0.8, -0.2, 0.4 };
+        reportedCurve.singleCurve = -12.25;
+        reportedCurve.splitCurve = -17.55;
+        reportedCurve.upperHalfReversal = 0.42;
+        reportedCurve.lowerHalfReversal = 0.82;
+        reportedCurve.expLogMix = 0.76;
+        reportedCurve.depth = 0.22;
+        reportedCurve.frequency = 1.77;
+        reportedCurve.phaseDegrees = 139.0;
+        reportedCurve.clippingAmount = 0.41;
+        reportedCurve.threshold = 0.86;
+        reportedCurve.rmsNormalize = true;
+        reportedCurve.normalizeTC = true;
+        reportedCurve.normalizeEveryStage = true;
+        reportedScreenshotRequest.preparedCurve = prepareTransferCurve (reportedCurve, 10);
+        reportedScreenshotRequest.preparedCurve.rmsGain = calculateTransferCurveGain (
+            reportedScreenshotRequest.preparedCurve);
+        reportedScreenshotRequest.amount = 1.0f;
+        reportedScreenshotRequest.dcMix = 1.0f;
+        reportedScreenshotRequest.oversamplingEnabled = true;
+        reportedScreenshotRequest.compansion.levelIndependence = 1.0;
+        reportedScreenshotRequest.compansion.attackMilliseconds = 9.06;
+        reportedScreenshotRequest.compansion.releaseMilliseconds = 10.0;
+
+        const auto reportedScreenshotResult = requestResponse (workerOn,
+                                                                 reportedScreenshotRequest);
+        const auto reportedScreenshotStats = getWaveformStats (reportedScreenshotResult.waveform);
+        std::cout << "Reported screenshot settings settled sine mean/min/max/cycle diff: "
+                  << reportedScreenshotStats.mean << ' ' << reportedScreenshotStats.minimum << ' '
+                  << reportedScreenshotStats.maximum << ' '
+                  << reportedScreenshotStats.maxCycleDifference << '\n';
+        if (std::abs (reportedScreenshotStats.mean) > 1.0e-3
+            || reportedScreenshotStats.maxCycleDifference > 1.0e-3)
+        {
+            std::cerr << "Sine response did not settle at the reported screenshot settings.\n";
+            return 9;
         }
 
         auto inFlightMaximumRelease = maximumReleaseRequest;

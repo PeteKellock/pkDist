@@ -92,7 +92,7 @@ SineResponseResult SineResponseWorker::render (const SineResponseRequest& reques
     kernel.prepare (sampleRate, renderBlockSize, 2, targets);
 
     const auto twoPi = 2.0 * std::acos (-1.0);
-    constexpr double settlingTimeConstants = 10.0;
+    constexpr double settlingTimeConstants = 20.0;
     constexpr double dcCutoffHz = 5.0;
     constexpr double parameterAndGainSmoothingSeconds = 0.02;
     const auto dcFilterTimeConstant = 1.0 / (twoPi * dcCutoffHz);

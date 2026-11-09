@@ -102,8 +102,10 @@ int main()
 {
     const auto attack = compansionEnvelopeCoefficient (5.0, 48000.0);
     const auto release = compansionEnvelopeCoefficient (150.0, 48000.0);
+    const auto minimumRelease = compansionEnvelopeCoefficient (1.0, 48000.0);
     if (! close (attack, std::exp (-1.0 / 240.0), 1.0e-14)
         || ! close (release, std::exp (-1.0 / 7200.0), 1.0e-14)
+        || ! close (minimumRelease, std::exp (-1.0 / 48.0), 1.0e-14)
         || ! close (stereoLinkedPeak (0.1f, -0.7f), 0.7, 1.0e-7))
     {
         std::cerr << "Detector coefficients or stereo link are incorrect.\n";
@@ -114,6 +116,25 @@ int main()
     const auto unity = envelope.nextGain (0.4, 0.0, attack, release);
     if (unity != 1.0f || ! std::isfinite (unity))
         return 2;
+    constexpr std::array<double, 3> sliderPoints { 0.0, 0.5, 1.0 };
+    constexpr std::array<double, 3> expectedRatios { 1.0, 2.0, 32.0 };
+    for (size_t point = 0; point < sliderPoints.size(); ++point)
+    {
+        if (! close (compansionRatioFromSlider (sliderPoints[point]),
+                     expectedRatios[point], 1.0e-12)
+            || ! close (compansionSliderFromRatio (expectedRatios[point]),
+                        sliderPoints[point], 1.0e-12))
+            return 18;
+    }
+    auto previousRatio = compansionRatioFromSlider (0.0);
+    for (int step = 1; step <= 1000; ++step)
+    {
+        const auto sliderValue = static_cast<double> (step) / 1000.0;
+        const auto ratio = compansionRatioFromSlider (sliderValue);
+        if (ratio <= previousRatio)
+            return 19;
+        previousRatio = ratio;
+    }
     envelope.reset();
     auto gain = envelope.nextGain (0.0, 1.0, attack, release);
     if (gain != 1.0f)
@@ -129,11 +150,11 @@ int main()
         return 10;
     envelope.reset();
     gain = envelope.nextGain (0.1, 1.0, 0.0, release);
-    if (! close (20.0 * std::log10 (gain), 19.8, 1.0e-5))
+    if (! close (20.0 * std::log10 (gain), 19.375, 1.0e-5))
         return 12;
     envelope.reset();
     gain = envelope.nextGain (0.001, 1.0, 0.0, release);
-    if (! close (20.0 * std::log10 (gain), 59.4, 1.0e-4))
+    if (! close (20.0 * std::log10 (gain), 58.125, 1.0e-4))
         return 13;
     envelope.reset();
     gain = envelope.nextGain (0.0001, 1.0, 0.0, release);
@@ -146,11 +167,11 @@ int main()
     const auto gainAtMinus20 = envelope.nextGain (0.1, 1.0, 0.0, release);
     const auto outputDeltaDb = (20.0 * std::log10 (0.1) + 20.0 * std::log10 (gainAtMinus20))
                              - (20.0 * std::log10 (0.01) + 20.0 * std::log10 (gainAtMinus40));
-    if (! close (20.0 / outputDeltaDb, 100.0, 1.0e-3))
+    if (! close (20.0 / outputDeltaDb, compansionMaximumRatio, 1.0e-3))
         return 17;
     envelope.reset();
     gain = envelope.nextGain (0.5, 1.0, 0.0, release);
-    if (! close (20.0 * std::log10 (gain), 5.9604, 1.0e-4))
+    if (! close (20.0 * std::log10 (gain), 5.832456, 1.0e-4))
         return 15;
     envelope.reset();
     gain = envelope.nextGain (1.0, 1.0, 0.0, release);
@@ -232,6 +253,6 @@ int main()
     if (! std::isfinite (lowGain))
         return 9;
 
-    std::cout << "Upward compansion gain law, +60 dB limit, time constants, and reciprocal alignment passed.\n";
+    std::cout << "32:1 compansion mapping, +60 dB limit, time constants, and reciprocal alignment passed.\n";
     return 0;
 }

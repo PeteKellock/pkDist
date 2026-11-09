@@ -219,8 +219,10 @@ int main()
         || std::abs (attackParameter->convertFrom0to1 (0.0f) - 1.0f) > 1.0e-6f
         || std::abs (attackParameter->convertFrom0to1 (0.5f) - std::sqrt (250.0f)) > 5.0e-4f
         || std::abs (attackParameter->convertFrom0to1 (1.0f) - 250.0f) > 1.0e-4f
-        || std::abs (releaseParameter->convertFrom0to1 (0.0f) - 10.0f) > 1.0e-5f
-        || std::abs (releaseParameter->convertFrom0to1 (0.5f) - 100.0f) > 1.0e-4f
+        || std::abs (releaseParameter->convertFrom0to1 (0.0f) - 1.0f) > 1.0e-6f
+        || std::abs (releaseParameter->convertFrom0to1 (1.0f / 3.0f) - 10.0f) > 1.0e-4f
+        || std::abs (releaseParameter->convertFrom0to1 (0.5f) - std::sqrt (1000.0f)) > 1.0e-3f
+        || std::abs (releaseParameter->convertFrom0to1 (2.0f / 3.0f) - 100.0f) > 1.0e-3f
         || std::abs (releaseParameter->convertFrom0to1 (1.0f) - 1000.0f) > 1.0e-3f
         || attackParameter->getNormalisableRange().interval != 0.0f
         || releaseParameter->getNormalisableRange().interval != 0.0f
@@ -268,20 +270,20 @@ int main()
                 return label;
         return nullptr;
     };
-    const auto findButton = [&editor] (const juce::String& text) -> juce::TextButton*
-    {
-        for (auto index = 0; index < editor->getNumChildComponents(); ++index)
-            if (auto* button = dynamic_cast<juce::TextButton*> (editor->getChildComponent (index));
-                button != nullptr && button->getButtonText() == text)
-                return button;
-        return nullptr;
-    };
     const auto findGroup = [&editor] (const juce::String& text) -> juce::GroupComponent*
     {
         for (auto index = 0; index < editor->getNumChildComponents(); ++index)
             if (auto* group = dynamic_cast<juce::GroupComponent*> (editor->getChildComponent (index));
                 group != nullptr && group->getText() == text)
                 return group;
+        return nullptr;
+    };
+    const auto findSlider = [&editor] (const juce::String& name) -> juce::Slider*
+    {
+        for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+            if (auto* slider = dynamic_cast<juce::Slider*> (editor->getChildComponent (index));
+                slider != nullptr && slider->getName() == name)
+                return slider;
         return nullptr;
     };
     const auto findNamedButton = [&editor] (const juce::String& name) -> juce::TextButton*
@@ -307,22 +309,123 @@ int main()
         auto* stageTC = findToggle ("Normalize Multiple TC Stages");
         auto* rms = findToggle ("RMS Level Compensation");
         auto* dc = findToggle ("Remove DC");
+        auto* reset = findNamedButton ("resetAll");
+        auto* randomize = findNamedButton ("randomizeAll");
+        juce::Label* compansionHeading = nullptr;
+        for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+            if (auto* label = dynamic_cast<juce::Label*> (editor->getChildComponent (index));
+                label != nullptr && label->getName() == "levelIndependenceHeading")
+                compansionHeading = label;
+        const std::array<juce::Slider*, 3> compansionSliders {
+            findSlider ("levelIndependence"), findSlider ("compansionAttackMs"),
+            findSlider ("compansionReleaseMs") };
         juce::Label* dspLoad = nullptr;
         for (auto index = 0; index < editor->getNumChildComponents(); ++index)
             if (auto* label = dynamic_cast<juce::Label*> (editor->getChildComponent (index));
                 label != nullptr && label->getName() == "dspLoadReadout")
                 dspLoad = label;
         if (oversampling == nullptr || finalTC == nullptr || stageTC == nullptr
-            || rms == nullptr || dc == nullptr || dspLoad == nullptr)
+            || rms == nullptr || dc == nullptr || dspLoad == nullptr || reset == nullptr
+            || randomize == nullptr || compansionHeading == nullptr
+            || reset->getButtonText() != "Reset All"
+            || randomize->getButtonText() != "Randomize All"
+            || std::any_of (compansionSliders.begin(), compansionSliders.end(),
+                            [] (const auto* slider) { return slider == nullptr; }))
             return false;
-        return oversampling->getY() == dspLoad->getY()
+        const auto buttonPair = reset->getBounds().getUnion (randomize->getBounds());
+        const auto resetFont = reset->getLookAndFeel().getTextButtonFont (*reset, reset->getHeight());
+        const auto randomizeFont = randomize->getLookAndFeel().getTextButtonFont (
+            *randomize, randomize->getHeight());
+        const auto buttonsAvoidOptions = ! reset->getBounds().intersects (randomize->getBounds())
+            && juce::GlyphArrangement::getStringWidth (resetFont, reset->getButtonText())
+                <= static_cast<float> (reset->getWidth() - 4)
+            && juce::GlyphArrangement::getStringWidth (randomizeFont, randomize->getButtonText())
+                <= static_cast<float> (randomize->getWidth() - 4)
+            && ! reset->getBounds().intersects (dspLoad->getBounds())
+            && ! randomize->getBounds().intersects (dspLoad->getBounds())
+            && ! reset->getBounds().intersects (oversampling->getBounds())
+            && ! reset->getBounds().intersects (finalTC->getBounds())
+            && ! reset->getBounds().intersects (stageTC->getBounds())
+            && ! reset->getBounds().intersects (rms->getBounds())
+            && ! reset->getBounds().intersects (dc->getBounds())
+            && ! randomize->getBounds().intersects (oversampling->getBounds())
+            && ! randomize->getBounds().intersects (finalTC->getBounds())
+            && ! randomize->getBounds().intersects (stageTC->getBounds())
+            && ! randomize->getBounds().intersects (rms->getBounds())
+            && ! randomize->getBounds().intersects (dc->getBounds());
+        if (! (oversampling->getY() == dspLoad->getY()
             && finalTC->getY() == stageTC->getY()
             && rms->getY() == dc->getY()
             && oversampling->getY() < finalTC->getY()
             && finalTC->getY() < rms->getY()
             && oversampling->getRight() <= dspLoad->getX()
             && finalTC->getRight() <= stageTC->getX()
-            && rms->getRight() <= dc->getX();
+            && rms->getRight() <= dc->getX()
+            && reset->getY() == randomize->getY()
+            && reset->getRight() <= randomize->getX()
+            && std::abs (buttonPair.getCentreX() - editor->getWidth() / 2) <= 4
+            && reset->getY() >= oversampling->getY()
+            && reset->getBottom() <= rms->getBottom()
+            && buttonsAvoidOptions))
+            return false;
+
+        constexpr std::array<const char*, 3> compansionIDs
+            { "levelIndependence", "compansionAttackMs", "compansionReleaseMs" };
+        constexpr std::array<const char*, 3> compansionLabels
+            { "Compansion Ratio", "Attack (ms)", "Release (ms)" };
+        if (compansionHeading->getText() != "Level Independence"
+            || juce::GlyphArrangement::getStringWidth (
+                   compansionHeading->getFont(), compansionHeading->getText())
+                > static_cast<float> (compansionHeading->getWidth()))
+            return false;
+        auto* referenceSliderLabel = static_cast<juce::Label*> (findEditableValue ("a1"));
+        juce::Label* referenceParameterLabel = nullptr;
+        for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+            if (auto* candidate = dynamic_cast<juce::Label*> (
+                    editor->getChildComponent (index));
+                candidate != nullptr && candidate->getText() == "1st Order")
+                referenceParameterLabel = candidate;
+        if (referenceSliderLabel == nullptr || referenceParameterLabel == nullptr)
+            return false;
+        for (size_t i = 0; i < compansionSliders.size(); ++i)
+        {
+            auto* value = findEditableValue (compansionIDs[i]);
+            juce::Label* label = nullptr;
+            for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+                if (auto* candidate = dynamic_cast<juce::Label*> (
+                        editor->getChildComponent (index));
+                    candidate != nullptr && candidate->getText() == compansionLabels[i])
+                    label = candidate;
+            if (value == nullptr || label == nullptr
+                || (i == 0 && compansionHeading->getX() != label->getX())
+                || compansionSliders[i]->getX() < buttonPair.getRight()
+                || compansionSliders[i]->getBounds().intersects (buttonPair)
+                || label->getBounds().intersects (buttonPair)
+                || value->getBounds().intersects (buttonPair)
+                || label->getBottom() <= compansionHeading->getBottom()
+                || label->getRight() > compansionSliders[i]->getX()
+                || compansionSliders[i]->getRight() > value->getX()
+                || juce::GlyphArrangement::getStringWidth (label->getFont(), label->getText())
+                    > static_cast<float> (label->getWidth())
+                || juce::GlyphArrangement::getStringWidth (value->getFont(),
+                       i == 0 ? juce::String ("32:1") : value->getText())
+                    > static_cast<float> (value->getWidth())
+                || std::abs (label->getFont().getHeight()
+                             - referenceParameterLabel->getFont().getHeight()) > 0.01f
+                || std::abs (value->getFont().getHeight()
+                             - referenceSliderLabel->getFont().getHeight()) > 0.01f
+                || (i > 0 && compansionSliders[i]->getY() <= compansionSliders[i - 1]->getY()))
+                return false;
+            if (compansionSliders[i]->getWidth()
+                    < 0.37f * static_cast<float> (compansionHeading->getWidth())
+                || (i > 0
+                    && (compansionSliders[i]->getRight() != compansionSliders[0]->getRight()
+                        || value->getX() != findEditableValue (compansionIDs[0])->getX()
+                        || value->getRight()
+                            != findEditableValue (compansionIDs[0])->getRight())))
+                return false;
+        }
+        return true;
     };
     if (! hasOptionsLayout()
         || uiProcessor.parameters.getParameter ("rmsNormalize")->getName (128)
@@ -377,6 +480,55 @@ int main()
         auto* parameter = uiProcessor.parameters.getParameter (id);
         parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
     };
+
+    auto* releaseSlider = findSlider ("compansionReleaseMs");
+    auto* releaseValue = findEditableValue ("compansionReleaseMs");
+    if (releaseSlider == nullptr || releaseValue == nullptr
+        || std::abs (releaseSlider->valueToProportionOfLength (1.0) - 0.0) > 1.0e-6
+        || std::abs (releaseSlider->valueToProportionOfLength (10.0) - 1.0 / 3.0) > 1.0e-6
+        || std::abs (releaseSlider->valueToProportionOfLength (100.0) - 2.0 / 3.0) > 1.0e-6
+        || std::abs (releaseSlider->valueToProportionOfLength (1000.0) - 1.0) > 1.0e-6)
+    {
+        std::cerr << "Compansion Release range or logarithmic slider travel is incorrect.\n";
+        return 71;
+    }
+    if (! enterText (*releaseValue, "10")
+        || std::abs (releaseSlider->getValue() - 10.0) > 1.0e-5
+        || releaseValue->getText() != "10.00")
+    {
+        std::cerr << "Compansion Release editable value did not accept 10 ms.\n";
+        return 72;
+    }
+    releaseSlider->setValue (150.0, juce::sendNotificationSync);
+
+    auto* compansionRatioSlider = findSlider ("levelIndependence");
+    auto* compansionRatioValue = findEditableValue ("levelIndependence");
+    if (compansionRatioSlider == nullptr || compansionRatioValue == nullptr)
+        return 67;
+    constexpr std::array<double, 3> ratioSliderPositions { 0.0, 0.5, 1.0 };
+    constexpr std::array<const char*, 3> expectedRatioTexts { "1:1", "2:1", "32:1" };
+    for (size_t i = 0; i < ratioSliderPositions.size(); ++i)
+    {
+        compansionRatioSlider->setValue (ratioSliderPositions[i], juce::sendNotificationSync);
+        if (compansionRatioValue->getText() != expectedRatioTexts[i])
+        {
+            std::cerr << "Compansion Ratio display is incorrect at slider position "
+                      << ratioSliderPositions[i] << ": " << compansionRatioValue->getText() << '\n';
+            return 68;
+        }
+    }
+    if (! enterText (*compansionRatioValue, "2:1")
+        || std::abs (compansionRatioSlider->getValue() - 0.5) > 1.0e-6
+        || compansionRatioValue->getText() != "2:1")
+    {
+        std::cerr << "Editable compansion ratio did not map 2:1 back to midpoint travel.\n";
+        return 69;
+    }
+    if (! enterText (*compansionRatioValue, "32:1")
+        || std::abs (compansionRatioSlider->getValue() - 1.0) > 1.0e-6
+        || compansionRatioValue->getText() != "32:1")
+        return 70;
+    compansionRatioSlider->setValue (0.0, juce::sendNotificationSync);
 
     const auto waitForPrepared = [&uiProcessor] (const auto& predicate)
     {
@@ -647,7 +799,7 @@ int main()
     }
 
     auto* resetButton = findNamedButton ("resetAll");
-    auto* randomizeButton = findButton ("Randomize");
+    auto* randomizeButton = findNamedButton ("randomizeAll");
     if (resetButton == nullptr || randomizeButton == nullptr)
     {
         std::cerr << "Could not find the Linear Reset and Randomize editor buttons.\n";
@@ -890,16 +1042,38 @@ int main()
         return 66;
     }
 
+    setHostFloat ("amount", 0.64f);
+    setHostFloat ("normalizeTC", 1.0f);
+    setHostFloat ("normalizeEveryStage", 1.0f);
+    setHostFloat ("rmsNormalize", 1.0f);
+    setHostFloat ("removeDc", 1.0f);
+    setHostFloat ("oversampling4x", 1.0f);
+    setHostFloat ("levelIndependence", 0.31f);
+    setHostFloat ("compansionAttackMs", 9.876f);
+    setHostFloat ("compansionReleaseMs", 321.123f);
+    std::array<float, unrelatedSettingIDs.size()> settingsBeforeGlobalReset {};
+    for (size_t i = 0; i < unrelatedSettingIDs.size(); ++i)
+        settingsBeforeGlobalReset[i] = uiProcessor.parameters.getRawParameterValue (
+            unrelatedSettingIDs[i])->load();
+
     resetButton->onClick();
     const auto resetCurve = uiProcessor.getTransferCurveParameters();
+    auto globalResetSlidersAtDefaults = true;
+    for (size_t i = 0; i < allSliderIDs.size(); ++i)
+        globalResetSlidersAtDefaults &= std::abs (
+            uiProcessor.parameters.getRawParameterValue (allSliderIDs[i])->load()
+            - sectionResetValues[i]) <= 1.0e-5f;
+    auto globalResetPreservedSettings = true;
+    for (size_t i = 0; i < unrelatedSettingIDs.size(); ++i)
+        globalResetPreservedSettings &= std::abs (
+            uiProcessor.parameters.getRawParameterValue (unrelatedSettingIDs[i])->load()
+            - settingsBeforeGlobalReset[i]) <= 1.0e-5f;
     if (resetCurve.linearMode != LinearCurveMode::twoSegment
         || std::abs (resetCurve.linearPosition - 0.5) > 1.0e-6
         || std::abs (resetCurve.linearDeviation) > 1.0e-6
         || resetCurve.linearSegments != 3 || std::abs (resetCurve.linearMaxDeviation) > 1.0e-6
         || ! resetCurve.normalizeTC || ! resetCurve.normalizeEveryStage
-        || std::abs (uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load()) > 1.0e-7f
-        || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load() - 5.0f) > 1.0e-5f
-        || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load() - 150.0f) > 1.0e-4f
+        || ! globalResetSlidersAtDefaults || ! globalResetPreservedSettings
         || std::any_of (resetCurve.linearRandomFractions.begin(),
                         resetCurve.linearRandomFractions.end(), [] (double value) { return value != 0.0; }))
     {
@@ -928,6 +1102,10 @@ int main()
         uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load(),
         uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load(),
         uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load() };
+    std::array<float, unrelatedSettingIDs.size()> settingsBeforeGlobalRandomize {};
+    for (size_t i = 0; i < unrelatedSettingIDs.size(); ++i)
+        settingsBeforeGlobalRandomize[i] = uiProcessor.parameters.getRawParameterValue (
+            unrelatedSettingIDs[i])->load();
     randomizeButton->onClick();
     const auto randomizedCurve = uiProcessor.getTransferCurveParameters();
     auto globalRandomizeChangedSlider = false;
@@ -935,6 +1113,11 @@ int main()
         globalRandomizeChangedSlider |= std::abs (
             uiProcessor.parameters.getRawParameterValue (allSliderIDs[i])->load()
             - beforeGlobalRandomize[i]) > 1.0e-7f;
+    auto globalRandomizePreservedSettings = true;
+    for (size_t i = 0; i < unrelatedSettingIDs.size(); ++i)
+        globalRandomizePreservedSettings &= std::abs (
+            uiProcessor.parameters.getRawParameterValue (unrelatedSettingIDs[i])->load()
+            - settingsBeforeGlobalRandomize[i]) <= 1.0e-5f;
     if (randomizedCurve.linearMode != LinearCurveMode::random
         || randomizedCurve.linearPosition < 0.001 || randomizedCurve.linearPosition > 0.999
         || randomizedCurve.linearDeviation < -1.0 || randomizedCurve.linearDeviation > 1.0
@@ -951,6 +1134,7 @@ int main()
                      - compansionBeforeGlobalRandomize[1]) > 1.0e-5f
         || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load()
                      - compansionBeforeGlobalRandomize[2]) > 1.0e-4f
+        || ! globalRandomizePreservedSettings
         || ! globalRandomizeChangedSlider)
     {
         std::cerr << "Randomize did not randomize Linear controls and select random mode.\n";

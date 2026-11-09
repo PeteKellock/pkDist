@@ -155,7 +155,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
             return std::log (value / start) / std::log (end / start);
         });
     const auto releaseRange = juce::NormalisableRange<float> (
-        10.0f, 1000.0f,
+        1.0f, 1000.0f,
         [] (float start, float end, float proportion)
         {
             return start * std::pow (end / start, proportion);
