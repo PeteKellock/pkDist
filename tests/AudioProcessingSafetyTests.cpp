@@ -276,6 +276,14 @@ int main()
                 return button;
         return nullptr;
     };
+    const auto findGroup = [&editor] (const juce::String& text) -> juce::GroupComponent*
+    {
+        for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+            if (auto* group = dynamic_cast<juce::GroupComponent*> (editor->getChildComponent (index));
+                group != nullptr && group->getText() == text)
+                return group;
+        return nullptr;
+    };
     const auto findNamedButton = [&editor] (const juce::String& name) -> juce::TextButton*
     {
         for (auto index = 0; index < editor->getNumChildComponents(); ++index)
@@ -638,7 +646,7 @@ int main()
         return 31;
     }
 
-    auto* resetButton = findButton ("Reset");
+    auto* resetButton = findNamedButton ("resetAll");
     auto* randomizeButton = findButton ("Randomize");
     if (resetButton == nullptr || randomizeButton == nullptr)
     {
@@ -651,6 +659,87 @@ int main()
           "a1", "a2", "a3", "a4", "a5", "singleCurve", "splitCurve",
           "upperHalfReversal", "lowerHalfReversal", "expLogMix", "depth", "frequency",
           "phase", "clipAmount", "threshold" };
+    constexpr std::array<const char*, 5> sectionNames
+        { "Linear", "Exponential/Log", "Polynomial", "Sinusoid", "Clipping" };
+    constexpr std::array<const char*, 5> resetButtonNames
+        { "resetLinear", "resetExponentialLog", "resetPolynomial", "resetSinusoid",
+          "resetClipping" };
+    constexpr std::array<const char*, 5> randomizeButtonNames
+        { "randomizeLinear", "randomizeExponentialLog", "randomizePolynomial",
+          "randomizeSinusoid", "randomizeClipping" };
+    constexpr std::array<std::array<const char*, 5>, 5> sectionLabels
+        {{ { "Position", "Deviation", "# of Segments", "Max Deviation", nullptr },
+           { "Single Curve", "Split Curve", "Upper Half Reversal", "Lower Half Reversal",
+             "Exponential/Log" },
+           { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order" },
+           { "Depth", "Frequency", "Phase (deg)", nullptr, nullptr },
+           { "Clip Amount", "Clip Threshold", nullptr, nullptr, nullptr } }};
+    const auto sectionControlsFit = [&]
+    {
+        constexpr std::array<std::array<const char*, 5>, 5> sectionValueIDs
+            {{ { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation", nullptr },
+               { "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal", "expLogMix" },
+               { "a1", "a2", "a3", "a4", "a5" },
+               { "depth", "frequency", "phase", nullptr, nullptr },
+               { "clipAmount", "threshold", nullptr, nullptr, nullptr } }};
+        for (size_t section = 0; section < sectionNames.size(); ++section)
+        {
+            const auto* group = findGroup (sectionNames[section]);
+            auto* reset = findNamedButton (resetButtonNames[section]);
+            auto* randomize = findNamedButton (randomizeButtonNames[section]);
+            if (group == nullptr || reset == nullptr || randomize == nullptr
+                || reset->getY() != randomize->getY()
+                || reset->getRight() > randomize->getX()
+                || ! group->getBounds().contains (reset->getBounds())
+                || ! group->getBounds().contains (randomize->getBounds()))
+                return false;
+
+            const auto resetFont = reset->getLookAndFeel().getTextButtonFont (*reset, reset->getHeight());
+            const auto randomFont = randomize->getLookAndFeel().getTextButtonFont (
+                *randomize, randomize->getHeight());
+            if (juce::GlyphArrangement::getStringWidth (resetFont, reset->getButtonText())
+                    > static_cast<float> (reset->getWidth() - 4)
+                || juce::GlyphArrangement::getStringWidth (randomFont, randomize->getButtonText())
+                    > static_cast<float> (randomize->getWidth() - 4))
+                return false;
+
+            for (const auto* parameterID : sectionValueIDs[section])
+            {
+                if (parameterID == nullptr)
+                    continue;
+                auto* value = findEditableValue (parameterID);
+                if (value == nullptr || ! group->getBounds().contains (value->getBounds())
+                    || value->getBounds().intersects (reset->getBounds())
+                    || value->getBounds().intersects (randomize->getBounds()))
+                    return false;
+            }
+            for (const auto* labelText : sectionLabels[section])
+            {
+                if (labelText == nullptr)
+                    continue;
+                juce::Label* parameterLabel = nullptr;
+                for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+                    if (auto* label = dynamic_cast<juce::Label*> (editor->getChildComponent (index));
+                        label != nullptr && label->getText() == labelText)
+                        parameterLabel = label;
+                if (parameterLabel == nullptr || ! group->getBounds().contains (
+                        parameterLabel->getBounds())
+                    || parameterLabel->getBounds().intersects (reset->getBounds())
+                    || parameterLabel->getBounds().intersects (randomize->getBounds())
+                    || juce::GlyphArrangement::getStringWidth (
+                        parameterLabel->getFont(), parameterLabel->getText())
+                        > static_cast<float> (parameterLabel->getWidth()))
+                    return false;
+            }
+        }
+        return true;
+    };
+    if (! sectionControlsFit())
+    {
+        std::cerr << "Section Reset/Rand buttons or labels overlap or fall outside their section.\n";
+        return 65;
+    }
+
     const auto findSliderIndex = [&allSliderIDs] (const char* id)
     {
         for (size_t i = 0; i < allSliderIDs.size(); ++i)
@@ -715,6 +804,90 @@ int main()
     {
         std::cerr << "A section Rand button changed controls outside its own section.\n";
         return 56;
+    }
+
+    constexpr std::array<float, allSliderIDs.size()> sectionResetValues
+        { 0.5f, 0.0f, 3.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+          0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.0f };
+    constexpr std::array<float, allSliderIDs.size()> sectionCustomValues
+        { 0.75f, -0.5f, 6.0f, 0.5f, 0.3f, -0.4f, 0.2f, -0.3f, 0.4f,
+          4.0f, 6.0f, 0.75f, 0.25f, 0.8f, 0.6f, 1.5f, 60.0f, 0.8f, 0.6f };
+    constexpr std::array<const char*, 9> unrelatedSettingIDs
+        { "amount", "normalizeTC", "normalizeEveryStage", "rmsNormalize", "removeDc",
+          "oversampling4x", "levelIndependence", "compansionAttackMs", "compansionReleaseMs" };
+    const auto sectionResetWorks = [&] (const char* buttonName,
+                                        std::initializer_list<const char*> sectionIDs,
+                                        bool resetsLinearMode)
+    {
+        std::array<bool, allSliderIDs.size()> isInSection {};
+        for (const auto* id : sectionIDs)
+        {
+            const auto index = findSliderIndex (id);
+            if (index == allSliderIDs.size())
+                return false;
+            isInSection[index] = true;
+        }
+        for (size_t i = 0; i < allSliderIDs.size(); ++i)
+            setHostFloat (allSliderIDs[i], sectionCustomValues[i]);
+
+        std::array<float, allSliderIDs.size()> beforeSliders {};
+        for (size_t i = 0; i < allSliderIDs.size(); ++i)
+            beforeSliders[i] = uiProcessor.parameters.getRawParameterValue (allSliderIDs[i])->load();
+        std::array<float, unrelatedSettingIDs.size()> beforeSettings {};
+        for (size_t i = 0; i < unrelatedSettingIDs.size(); ++i)
+            beforeSettings[i] = uiProcessor.parameters.getRawParameterValue (
+                unrelatedSettingIDs[i])->load();
+        const auto previousLinearMode = uiProcessor.getTransferCurveParameters().linearMode;
+        auto* button = findNamedButton (buttonName);
+        if (button == nullptr || button->getButtonText() != "Reset")
+            return false;
+        button->onClick();
+
+        for (size_t i = 0; i < allSliderIDs.size(); ++i)
+        {
+            const auto after = uiProcessor.parameters.getRawParameterValue (allSliderIDs[i])->load();
+            const auto expected = isInSection[i] ? sectionResetValues[i] : beforeSliders[i];
+            if (std::abs (after - expected) > 1.0e-5f)
+            {
+                std::cerr << buttonName << " changed " << allSliderIDs[i]
+                          << " to " << after << ", expected " << expected << '\n';
+                return false;
+            }
+        }
+        for (size_t i = 0; i < unrelatedSettingIDs.size(); ++i)
+            if (std::abs (uiProcessor.parameters.getRawParameterValue (
+                    unrelatedSettingIDs[i])->load() - beforeSettings[i]) > 1.0e-5f)
+            {
+                std::cerr << buttonName << " changed unrelated setting "
+                          << unrelatedSettingIDs[i] << '\n';
+                return false;
+            }
+
+        const auto currentCurve = uiProcessor.getTransferCurveParameters();
+        const auto expectedMode = resetsLinearMode ? LinearCurveMode::twoSegment : previousLinearMode;
+        if (currentCurve.linearMode != expectedMode)
+            std::cerr << buttonName << " changed the Linear mode.\n";
+        return currentCurve.linearMode == expectedMode;
+    };
+    const auto linearResetWorks = sectionResetWorks ("resetLinear",
+        { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" }, true);
+    const auto exponentialResetWorks = sectionResetWorks ("resetExponentialLog",
+        { "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal", "expLogMix" }, false);
+    const auto polynomialResetWorks = sectionResetWorks (
+        "resetPolynomial", { "a1", "a2", "a3", "a4", "a5" }, false);
+    const auto sinusoidResetWorks = sectionResetWorks (
+        "resetSinusoid", { "depth", "frequency", "phase" }, false);
+    const auto clippingResetWorks = sectionResetWorks (
+        "resetClipping", { "clipAmount", "threshold" }, false);
+    if (! linearResetWorks || ! exponentialResetWorks || ! polynomialResetWorks
+        || ! sinusoidResetWorks || ! clippingResetWorks)
+    {
+        std::cerr << "Section Reset results: linear=" << linearResetWorks
+                  << " exponential/log=" << exponentialResetWorks
+                  << " polynomial=" << polynomialResetWorks
+                  << " sinusoid=" << sinusoidResetWorks
+                  << " clipping=" << clippingResetWorks << '\n';
+        return 66;
     }
 
     resetButton->onClick();

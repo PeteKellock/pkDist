@@ -673,6 +673,19 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
                              parameterMaximums[i], parameterSteps[i]);
     };
 
+    const auto resetLinearSection = [this]
+    {
+        for (size_t i = 0; i < linearSliders.size(); ++i)
+            linearSliders[i].setValue (linearParameterDefaults[i], juce::sendNotificationSync);
+        pluginProcessor.setLinearCurveMode (LinearCurveMode::twoSegment);
+        pluginProcessor.resetLinearRandomFractions();
+    };
+    const auto resetCurveRange = [this] (size_t first, size_t count)
+    {
+        for (size_t i = first; i < first + count; ++i)
+            sliders[i].setValue (parameterDefaults[i], juce::sendNotificationSync);
+    };
+
     sectionRandomizeButtons[0].setName ("randomizeLinear");
     sectionRandomizeButtons[1].setName ("randomizeExponentialLog");
     sectionRandomizeButtons[2].setName ("randomizePolynomial");
@@ -686,6 +699,20 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     for (auto& button : sectionRandomizeButtons)
         addAndMakeVisible (button);
 
+    sectionResetButtons[0].setName ("resetLinear");
+    sectionResetButtons[1].setName ("resetExponentialLog");
+    sectionResetButtons[2].setName ("resetPolynomial");
+    sectionResetButtons[3].setName ("resetSinusoid");
+    sectionResetButtons[4].setName ("resetClipping");
+    sectionResetButtons[0].onClick = resetLinearSection;
+    sectionResetButtons[1].onClick = [resetCurveRange] { resetCurveRange (8, 5); };
+    sectionResetButtons[2].onClick = [resetCurveRange] { resetCurveRange (0, 5); };
+    sectionResetButtons[3].onClick = [resetCurveRange] { resetCurveRange (5, 3); };
+    sectionResetButtons[4].onClick = [resetCurveRange] { resetCurveRange (13, 2); };
+    for (auto& button : sectionResetButtons)
+        addAndMakeVisible (button);
+
+    resetButton.setName ("resetAll");
     resetButton.onClick = [this]
     {
         for (size_t i = 0; i < sliders.size(); ++i)
@@ -794,7 +821,7 @@ void PkDistAudioProcessorEditor::resized()
     auto area = getLocalBounds().reduced (ui (20));
     area.removeFromTop (ui (62 + 14));
 
-    const auto graphHeight = juce::roundToInt (static_cast<float> (area.getHeight() - gap) * 0.43f);
+    const auto graphHeight = juce::roundToInt (static_cast<float> (area.getHeight() - gap) * 0.40f);
     const auto controlsHeight = area.getHeight() - gap - graphHeight;
     auto controlsArea = area.removeFromTop (controlsHeight);
     area.removeFromTop (gap);
@@ -861,7 +888,9 @@ void PkDistAudioProcessorEditor::resized()
         sectionValueWidths[section] = juce::jmax (sectionValueWidths[section], valueWidth);
     }
 
-    auto linearRows = groups[0].getBounds().reduced (ui (18), ui (34));
+    auto linearRows = groups[0].getBounds().reduced (ui (18), 0);
+    linearRows.removeFromTop (ui (30));
+    linearRows.removeFromBottom (ui (38));
     const auto linearRowHeight = linearRows.getHeight() / static_cast<int> (linearSliders.size());
     const auto linearLabelWidth = [&]
     {
@@ -893,7 +922,9 @@ void PkDistAudioProcessorEditor::resized()
         const auto groupIndex = sectionForSlider (i);
         const auto firstIndex = groupIndex == 2 ? 0 : (groupIndex == 3 ? 5 : (groupIndex == 1 ? 8 : 13));
         const auto itemCount = groupIndex == 2 ? 5 : (groupIndex == 3 ? 3 : (groupIndex == 1 ? 5 : 2));
-        auto rows = groups[groupIndex].getBounds().reduced (ui (18), ui (34));
+        auto rows = groups[groupIndex].getBounds().reduced (ui (18), 0);
+        rows.removeFromTop (ui (28));
+        rows.removeFromBottom (ui (38));
         const auto rowHeight = rows.getHeight() / itemCount;
         auto rowY = rows.getY() + static_cast<int> (i - static_cast<size_t> (firstIndex)) * rowHeight;
         auto actualRowHeight = rowHeight;
@@ -946,14 +977,20 @@ void PkDistAudioProcessorEditor::resized()
     rmsToggle.setBounds (optionsArea.getX(), thirdRowY, firstColumnWidth, ui (38));
     dcToggle.setBounds (secondColumnX, thirdRowY, secondColumnWidth, ui (38));
 
-    const auto sectionRandomizeWidth = ui (62);
-    const auto sectionRandomizeHeight = ui (30);
+    const auto sectionButtonWidth = ui (70);
+    const auto sectionButtonHeight = ui (30);
+    const auto sectionButtonGap = ui (4);
+    const auto sectionButtonInset = ui (5);
     for (size_t i = 0; i < sectionRandomizeButtons.size(); ++i)
     {
         const auto group = groups[i].getBounds();
+        const auto rowY = group.getBottom() - sectionButtonInset - sectionButtonHeight;
+        const auto randomizeX = group.getRight() - sectionButtonInset - sectionButtonWidth;
+        sectionResetButtons[i].setBounds (
+            randomizeX - sectionButtonGap - sectionButtonWidth, rowY,
+            sectionButtonWidth, sectionButtonHeight);
         sectionRandomizeButtons[i].setBounds (
-            group.getRight() - ui (68), group.getY() + ui (3),
-            sectionRandomizeWidth, sectionRandomizeHeight);
+            randomizeX, rowY, sectionButtonWidth, sectionButtonHeight);
     }
 
     const auto globalButtonWidth = ui (150);

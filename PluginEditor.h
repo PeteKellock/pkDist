@@ -208,6 +208,11 @@ private:
         juce::TextButton { "Rand" }, juce::TextButton { "Rand" },
         juce::TextButton { "Rand" }
     };
+    std::array<juce::TextButton, 5> sectionResetButtons {
+        juce::TextButton { "Reset" }, juce::TextButton { "Reset" },
+        juce::TextButton { "Reset" }, juce::TextButton { "Reset" },
+        juce::TextButton { "Reset" }
+    };
     juce::TextButton resetButton { "Reset" };
     juce::TextButton randomizeButton { "Randomize" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;
