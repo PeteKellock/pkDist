@@ -214,6 +214,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
 void PkDistAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     hostSampleRate = sampleRate;
+    rmsReferenceSampleRate.store (sampleRate, std::memory_order_release);
     PkDistDspTargets initialTargets;
     initialTargets.curve = getTransferCurveParameters();
     initialTargets.preparedCurve = getPreparedTransferCurve();
@@ -471,6 +472,22 @@ float PkDistAudioProcessor::getNormalizationGain() const noexcept
     return computedNormalizationGain.load (std::memory_order_acquire);
 }
 
+PkDistAudioProcessor::RmsReferenceSettings
+PkDistAudioProcessor::getRmsReferenceSettings() const noexcept
+{
+    RmsReferenceSettings settings;
+    settings.compansion.levelIndependence = levelIndependenceParameter->load (
+        std::memory_order_relaxed);
+    settings.compansion.attackMilliseconds = compansionAttackParameter->load (
+        std::memory_order_relaxed);
+    settings.compansion.releaseMilliseconds = compansionReleaseParameter->load (
+        std::memory_order_relaxed);
+    settings.dcMix = removeDcParameter->load (std::memory_order_relaxed);
+    settings.oversamplingEnabled = oversamplingParameter->load (std::memory_order_relaxed) >= 0.5f;
+    settings.sampleRate = rmsReferenceSampleRate.load (std::memory_order_acquire);
+    return settings;
+}
+
 void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurveParameters& p)
 {
     const auto oddSequence = mailboxSequence.load (std::memory_order_seq_cst) + 1;
@@ -627,6 +644,25 @@ void PkDistAudioProcessor::run()
     auto nextRandomGeneration = std::chrono::steady_clock::time_point::min();
     auto hasRequestedSnapshot = false;
     TransferCurveParameters lastRequestedSnapshot;
+    RmsReferenceSettings lastRequestedReferenceSettings;
+    const auto sameReferenceSettings = [] (const RmsReferenceSettings& a,
+                                           const RmsReferenceSettings& b)
+    {
+        const auto sameDouble = [] (double left, double right)
+        {
+            return std::memcmp (&left, &right, sizeof (double)) == 0;
+        };
+        const auto sameFloat = [] (float left, float right)
+        {
+            return std::memcmp (&left, &right, sizeof (float)) == 0;
+        };
+        return sameDouble (a.compansion.levelIndependence, b.compansion.levelIndependence)
+            && sameDouble (a.compansion.attackMilliseconds, b.compansion.attackMilliseconds)
+            && sameDouble (a.compansion.releaseMilliseconds, b.compansion.releaseMilliseconds)
+            && sameFloat (a.dcMix, b.dcMix)
+            && a.oversamplingEnabled == b.oversamplingEnabled
+            && sameDouble (a.sampleRate, b.sampleRate);
+    };
 
     while (! threadShouldExit())
     {
@@ -658,17 +694,25 @@ void PkDistAudioProcessor::run()
         }
 
         const auto requestedSnapshot = getTransferCurveParameters();
-        if (! hasRequestedSnapshot || ! sameCurveParameters (requestedSnapshot, lastRequestedSnapshot))
+        const auto requestedReferenceSettings = getRmsReferenceSettings();
+        const auto curveChanged = ! hasRequestedSnapshot
+            || ! sameCurveParameters (requestedSnapshot, lastRequestedSnapshot);
+        const auto referenceSettingsChanged = ! hasRequestedSnapshot
+            || ! sameReferenceSettings (requestedReferenceSettings, lastRequestedReferenceSettings);
+        if (curveChanged || (requestedSnapshot.rmsNormalize && referenceSettingsChanged))
         {
             publishNormalizationSnapshot (requestedSnapshot);
             lastRequestedSnapshot = requestedSnapshot;
             hasRequestedSnapshot = true;
         }
+        lastRequestedReferenceSettings = requestedReferenceSettings;
 
         TransferCurveParameters snapshot;
         uint64_t sequence = 0;
         if (! readNormalizationSnapshot (snapshot, sequence) || sequence == lastCalculatedSequence)
             continue;
+
+        const auto referenceSettings = getRmsReferenceSettings();
 
         auto prepared = PreparedTransferCurve {};
         if (snapshot.normalizeTC || snapshot.normalizeEveryStage)
@@ -680,13 +724,14 @@ void PkDistAudioProcessor::run()
         }
 
         const auto gain = snapshot.rmsNormalize
-            ? ((snapshot.normalizeTC || snapshot.normalizeEveryStage)
-                   ? calculateTransferCurveGain (prepared)
-                   : calculateTransferCurveGain (snapshot))
+            ? calculateCompleteWetRmsGain (prepared, referenceSettings.compansion,
+                  referenceSettings.sampleRate, referenceSettings.oversamplingEnabled,
+                  referenceSettings.dcMix)
             : 1.0;
         prepared.rmsGain = gain;
         if (mailboxSequence.load (std::memory_order_seq_cst) == sequence
-            && sameCurveParameters (snapshot, getTransferCurveParameters()))
+            && sameCurveParameters (snapshot, getTransferCurveParameters())
+            && sameReferenceSettings (referenceSettings, getRmsReferenceSettings()))
         {
             computedNormalizationGain.store (static_cast<float> (gain), std::memory_order_relaxed);
             computedNormalizationSequence.store (sequence, std::memory_order_release);

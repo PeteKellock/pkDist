@@ -372,3 +372,98 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
         && oversamplingActive)
         oversampler.reset();
 }
+
+double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
+                                    const CompansionParameters& compansion,
+                                    double sampleRate, bool oversamplingEnabled,
+                                    float dcMix)
+{
+    constexpr auto maximumGain = 10.0;
+    constexpr auto inverseUInt24Max = 1.0 / 16777215.0;
+    constexpr auto blockSize = 256;
+    const auto safeSampleRate = std::isfinite (sampleRate) ? juce::jmax (1.0, sampleRate) : 44100.0;
+    const auto attackSeconds = std::clamp (compansion.attackMilliseconds,
+        compansionMinimumTimeMilliseconds, compansionMaximumTimeMilliseconds) * 0.001;
+    const auto releaseSeconds = std::clamp (compansion.releaseMilliseconds,
+        compansionMinimumTimeMilliseconds, compansionMaximumTimeMilliseconds) * 0.001;
+    const auto settlingSeconds = 20.0 * std::max ({ 0.02, attackSeconds, releaseSeconds,
+        1.0 / (2.0 * transferCurvePi * 5.0) });
+    const auto warmupBlocks = static_cast<uint64_t> (
+        std::ceil (settlingSeconds * safeSampleRate / blockSize));
+
+    auto randomState = uint32_t { 0x6d2b79f5u };
+    auto dryEnergy = 0.0;
+    auto wetEnergy = 0.0;
+    auto sampleCount = uint64_t { 0 };
+    for (const auto amplitude : rmsReferenceAmplitudes)
+    {
+        PkDistDspTargets targets;
+        targets.curve = preparedCurve.parameters;
+        targets.preparedCurve = preparedCurve;
+        targets.compansion = compansion;
+        targets.amount = 1.0f;
+        targets.normalizationGain = 1.0f; // Bypass the gain being calculated.
+        targets.dcMix = std::clamp (dcMix, 0.0f, 1.0f);
+        targets.oversamplingEnabled = oversamplingEnabled;
+
+        PkDistDspKernel kernel;
+        kernel.prepare (safeSampleRate, blockSize, 1, targets);
+        juce::AudioBuffer<float> buffer (1, blockSize);
+        std::array<float, blockSize> drySamples {};
+        auto runBlock = [&] (bool measure, double& drySum, double& wetSum,
+                             double& drySquares, double& wetSquares)
+        {
+            for (auto i = 0; i < blockSize; ++i)
+            {
+                randomState ^= randomState << 13;
+                randomState ^= randomState >> 17;
+                randomState ^= randomState << 5;
+                const auto unit = static_cast<double> (randomState >> 8) * inverseUInt24Max;
+                const auto dry = static_cast<float> (amplitude * (2.0 * unit - 1.0));
+                drySamples[static_cast<size_t> (i)] = dry;
+                buffer.setSample (0, i, dry);
+            }
+            kernel.process (buffer, 1, targets);
+            if (measure)
+            {
+                for (auto i = 0; i < blockSize; ++i)
+                {
+                    const auto dry = static_cast<double> (drySamples[static_cast<size_t> (i)]);
+                    const auto wet = static_cast<double> (buffer.getSample (0, i));
+                    drySum += dry;
+                    wetSum += wet;
+                    drySquares += dry * dry;
+                    wetSquares += wet * wet;
+                }
+            }
+        };
+
+        auto unusedDrySum = 0.0;
+        auto unusedWetSum = 0.0;
+        auto unusedDrySquares = 0.0;
+        auto unusedWetSquares = 0.0;
+        for (auto block = uint64_t { 0 }; block < warmupBlocks; ++block)
+            runBlock (false, unusedDrySum, unusedWetSum, unusedDrySquares, unusedWetSquares);
+
+        auto groupDrySum = 0.0;
+        auto groupWetSum = 0.0;
+        auto groupDrySquares = 0.0;
+        auto groupWetSquares = 0.0;
+        constexpr auto captureBlocks = rmsReferenceSamplesPerAmplitude / blockSize;
+        for (size_t block = 0; block < captureBlocks; ++block)
+            runBlock (true, groupDrySum, groupWetSum, groupDrySquares, groupWetSquares);
+
+        constexpr auto groupSamples = static_cast<double> (rmsReferenceSamplesPerAmplitude);
+        dryEnergy += std::max (0.0, groupDrySquares - groupDrySum * groupDrySum / groupSamples);
+        wetEnergy += std::max (0.0, groupWetSquares - groupWetSum * groupWetSum / groupSamples);
+        sampleCount += rmsReferenceSamplesPerAmplitude;
+    }
+
+    const auto dryRms = std::sqrt (dryEnergy / static_cast<double> (sampleCount));
+    const auto wetRms = std::sqrt (wetEnergy / static_cast<double> (sampleCount));
+    if (! std::isfinite (dryRms) || ! std::isfinite (wetRms) || dryRms <= 0.0)
+        return 1.0;
+    const auto safeWetRms = std::max (wetRms, dryRms / maximumGain);
+    const auto gain = dryRms / safeWetRms;
+    return std::isfinite (gain) ? std::clamp (gain, 0.0, maximumGain) : 1.0;
+}

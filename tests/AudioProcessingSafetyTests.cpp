@@ -184,15 +184,48 @@ int main()
 
     processor.parameters.getParameter ("rmsNormalize")->setValueNotifyingHost (1.0f);
     processOversizedBlock (processor, false);
-    const auto expectedGain = calculateTransferCurveGain (processor.getTransferCurveParameters());
-    const auto gainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds (2);
+    const auto referenceParameters = processor.getTransferCurveParameters();
+    const auto referenceCurve = prepareTransferCurve (referenceParameters);
+    CompansionParameters referenceCompansion;
+    referenceCompansion.levelIndependence = processor.parameters.getRawParameterValue (
+        "levelIndependence")->load();
+    referenceCompansion.attackMilliseconds = processor.parameters.getRawParameterValue (
+        "compansionAttackMs")->load();
+    referenceCompansion.releaseMilliseconds = processor.parameters.getRawParameterValue (
+        "compansionReleaseMs")->load();
+    const auto expectedGain = calculateCompleteWetRmsGain (referenceCurve,
+        referenceCompansion, 48000.0,
+        processor.parameters.getRawParameterValue ("oversampling4x")->load() >= 0.5f,
+        processor.parameters.getRawParameterValue ("removeDc")->load());
+    const auto gainDeadline = std::chrono::steady_clock::now() + std::chrono::seconds (10);
     while (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5
            && std::chrono::steady_clock::now() < gainDeadline)
         std::this_thread::sleep_for (std::chrono::milliseconds (1));
     if (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5)
     {
-        std::cerr << "Normalization worker did not use the complete Linear transfer curve.\n";
+        std::cerr << "Normalization worker did not use the complete wet processing reference.\n";
         return 11;
+    }
+
+    processor.parameters.getParameter ("levelIndependence")->setValueNotifyingHost (1.0f);
+    processor.parameters.getParameter ("oversampling4x")->setValueNotifyingHost (1.0f);
+    processor.parameters.getParameter ("removeDc")->setValueNotifyingHost (1.0f);
+    const auto changedParameters = processor.getTransferCurveParameters();
+    const auto changedCurve = prepareTransferCurve (changedParameters);
+    referenceCompansion.levelIndependence = 1.0;
+    const auto changedExpectedGain = calculateCompleteWetRmsGain (changedCurve,
+        referenceCompansion, 48000.0, true, 1.0f);
+    const auto changedGainDeadline = std::chrono::steady_clock::now()
+                                   + std::chrono::seconds (10);
+    while (std::abs (static_cast<double> (processor.getNormalizationGain())
+                     - changedExpectedGain) > 1.0e-5
+           && std::chrono::steady_clock::now() < changedGainDeadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    if (std::abs (static_cast<double> (processor.getNormalizationGain())
+                  - changedExpectedGain) > 1.0e-5)
+    {
+        std::cerr << "Normalization reference was not recalculated for LI, oversampling, and DC changes.\n";
+        return 12;
     }
 
     PkDistAudioProcessor uiProcessor;

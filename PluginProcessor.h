@@ -56,10 +56,19 @@ public:
     float getDspLoad() const noexcept { return dspLoadPercent.load (std::memory_order_relaxed); }
 
 private:
+    struct RmsReferenceSettings
+    {
+        CompansionParameters compansion;
+        float dcMix = 0.0f;
+        bool oversamplingEnabled = false;
+        double sampleRate = 44100.0;
+    };
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void run() override;
     void parameterChanged (const juce::String& parameterID, float newValue) override;
     void enforceCompansionRelease (bool attackChanged);
+    RmsReferenceSettings getRmsReferenceSettings() const noexcept;
     void publishNormalizationSnapshot (const TransferCurveParameters& snapshot);
     bool readNormalizationSnapshot (TransferCurveParameters& snapshot, uint64_t& sequence) const;
     void publishPreparedSnapshot (const PreparedTransferCurve& snapshot) noexcept;
@@ -104,6 +113,7 @@ private:
 
     PkDistDspKernel dspKernel;
     double hostSampleRate = 44100.0;
+    std::atomic<double> rmsReferenceSampleRate { 44100.0 };
 
     std::atomic<float> dspLoadPercent { 0.0f };
     float smoothedDspLoadPercent = 0.0f;

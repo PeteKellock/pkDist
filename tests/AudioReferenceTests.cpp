@@ -61,6 +61,28 @@ void runBlocks (PkDistAudioProcessor& processor, int numberOfBlocks, int64_t& in
     }
 }
 
+void waitForCurrentRmsReference (PkDistAudioProcessor& processor)
+{
+    const auto parameters = processor.getTransferCurveParameters();
+    const auto prepared = prepareTransferCurve (parameters);
+    CompansionParameters compansion;
+    compansion.levelIndependence = processor.parameters.getRawParameterValue (
+        "levelIndependence")->load();
+    compansion.attackMilliseconds = processor.parameters.getRawParameterValue (
+        "compansionAttackMs")->load();
+    compansion.releaseMilliseconds = processor.parameters.getRawParameterValue (
+        "compansionReleaseMs")->load();
+    const auto expectedGain = calculateCompleteWetRmsGain (prepared, compansion, sampleRate,
+        processor.parameters.getRawParameterValue ("oversampling4x")->load() >= 0.5f,
+        processor.parameters.getRawParameterValue ("removeDc")->load());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (10);
+    while (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5
+           && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    if (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5)
+        throw std::runtime_error ("Timed out waiting for complete wet RMS reference gain");
+}
+
 Scenarios captureReferenceScenarios()
 {
     Scenarios scenarios;
@@ -87,21 +109,17 @@ Scenarios captureReferenceScenarios()
 
     setBoolParameter (processor, "rmsNormalize", true);
     runBlocks (processor, 1, inputFrame);
-    const auto expectedGain = calculateTransferCurveGain (processor.getTransferCurveParameters());
-    const auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds (2);
-    while (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5
-           && std::chrono::steady_clock::now() < waitDeadline)
-        std::this_thread::sleep_for (std::chrono::milliseconds (1));
-    if (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5)
-        throw std::runtime_error ("Timed out waiting for reference RMS normalization gain");
+    waitForCurrentRmsReference (processor);
     runBlocks (processor, 20, inputFrame);
     runBlocks (processor, 4, inputFrame, &scenarios["steady_shaped_dc_rms_off"]);
 
     setBoolParameter (processor, "oversampling4x", true);
+    waitForCurrentRmsReference (processor);
     runBlocks (processor, 16, inputFrame, &scenarios["oversampling_on_transition"]);
     runBlocks (processor, 4, inputFrame, &scenarios["steady_shaped_dc_rms_on"]);
 
     setBoolParameter (processor, "oversampling4x", false);
+    waitForCurrentRmsReference (processor);
     runBlocks (processor, 16, inputFrame, &scenarios["oversampling_off_transition"]);
     runBlocks (processor, 4, inputFrame, &scenarios["steady_shaped_dc_rms_off_after_transition"]);
 

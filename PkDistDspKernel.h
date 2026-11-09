@@ -72,3 +72,10 @@ private:
     int preparedBlockSize = 1;
     int preparedChannels = 2;
 };
+
+// Deterministic off-thread reference render used by static RMS compensation.
+// The reference itself runs with unity compensation to avoid recursive gain.
+double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
+                                    const CompansionParameters& compansion,
+                                    double sampleRate, bool oversamplingEnabled,
+                                    float dcMix);
