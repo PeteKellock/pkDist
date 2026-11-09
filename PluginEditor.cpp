@@ -616,6 +616,21 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
                 pluginProcessor.parameters, compansionParameterIDs[i], slider);
         slider.onValueChange = [this, i]
         {
+            if (i == 1)
+            {
+                const auto attackMilliseconds = compansionSliders[1].getValue();
+                if (std::abs (compansionSliders[2].getValue() - attackMilliseconds) > 1.0e-6)
+                    compansionSliders[2].setValue (attackMilliseconds,
+                                                   juce::sendNotificationSync);
+            }
+            else if (i == 2)
+            {
+                const auto attackMilliseconds = compansionSliders[1].getValue();
+                if (compansionSliders[2].getValue() < attackMilliseconds)
+                    compansionSliders[2].setValue (attackMilliseconds,
+                                                   juce::sendNotificationSync);
+            }
+
             if (i == 0)
                 compansionValueLabels[i].setDisplayText (
                     formatCompansionRatio (compansionSliders[i].getValue()));

@@ -102,6 +102,8 @@ PkDistAudioProcessor::PkDistAudioProcessor()
         linearParameters[i] = parameters.getRawParameterValue (linearParameterIDs[i]);
         parameters.addParameterListener (linearParameterIDs[i], this);
     }
+    parameters.addParameterListener ("compansionAttackMs", this);
+    parameters.addParameterListener ("compansionReleaseMs", this);
     for (auto& fraction : randomFractions)
         fraction.store (2.0f * randomGenerator.nextFloat() - 1.0f, std::memory_order_relaxed);
 
@@ -115,6 +117,8 @@ PkDistAudioProcessor::~PkDistAudioProcessor()
 {
     for (const auto* parameterID : linearParameterIDs)
         parameters.removeParameterListener (parameterID, this);
+    parameters.removeParameterListener ("compansionAttackMs", this);
+    parameters.removeParameterListener ("compansionReleaseMs", this);
     stopThread (-1);
 }
 
@@ -144,7 +148,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
             return std::log (value / start) / std::log (end / start);
         });
     const auto attackRange = juce::NormalisableRange<float> (
-        1.0f, 250.0f,
+        static_cast<float> (compansionMinimumTimeMilliseconds),
+        static_cast<float> (compansionMaximumTimeMilliseconds),
         [] (float start, float end, float proportion)
         {
             return start * std::pow (end / start, proportion);
@@ -155,7 +160,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
             return std::log (value / start) / std::log (end / start);
         });
     const auto releaseRange = juce::NormalisableRange<float> (
-        1.0f, 1000.0f,
+        static_cast<float> (compansionMinimumTimeMilliseconds),
+        static_cast<float> (compansionMaximumTimeMilliseconds),
         [] (float start, float end, float proportion)
         {
             return start * std::pow (end / start, proportion);
@@ -354,6 +360,13 @@ void PkDistAudioProcessor::resetLinearRandomFractions() noexcept
 
 void PkDistAudioProcessor::parameterChanged (const juce::String& parameterID, float newValue)
 {
+    if (parameterID == "compansionAttackMs" || parameterID == "compansionReleaseMs")
+    {
+        if (! restoringState.load (std::memory_order_acquire))
+            enforceCompansionRelease (parameterID == "compansionAttackMs");
+        return;
+    }
+
     juce::ignoreUnused (newValue);
     if (restoringState.load (std::memory_order_acquire))
         return;
@@ -369,6 +382,24 @@ void PkDistAudioProcessor::parameterChanged (const juce::String& parameterID, fl
         linearRandomMode.store (true, std::memory_order_release);
         randomRequestSequence.fetch_add (1, std::memory_order_acq_rel);
     }
+}
+
+void PkDistAudioProcessor::enforceCompansionRelease (bool attackChanged)
+{
+    if (compansionParameterUpdateInProgress.test_and_set (std::memory_order_acquire))
+        return;
+
+    const auto attack = compansionAttackParameter->load (std::memory_order_relaxed);
+    const auto release = compansionReleaseParameter->load (std::memory_order_relaxed);
+    const auto correctedRelease = attackChanged ? attack : std::max (attack, release);
+    if (std::memcmp (&correctedRelease, &release, sizeof (float)) != 0)
+    {
+        auto* releaseParameter = parameters.getParameter ("compansionReleaseMs");
+        releaseParameter->setValueNotifyingHost (
+            releaseParameter->convertTo0to1 (correctedRelease));
+    }
+
+    compansionParameterUpdateInProgress.clear (std::memory_order_release);
 }
 
 void PkDistAudioProcessor::publishRandomFractions (const std::array<float, 7>& fractions) noexcept
@@ -764,6 +795,7 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         linearRandomMode.store (restoreRandomMode, std::memory_order_release);
         publishRandomFractions (restoredFractions);
         restoringState.store (false, std::memory_order_release);
+        enforceCompansionRelease (false);
     }
 }
 

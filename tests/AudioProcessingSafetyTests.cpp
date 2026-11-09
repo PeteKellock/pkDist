@@ -217,8 +217,10 @@ int main()
         || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load() - 5.0f) > 1.0e-6f
         || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load() - 150.0f) > 1.0e-4f
         || std::abs (attackParameter->convertFrom0to1 (0.0f) - 1.0f) > 1.0e-6f
-        || std::abs (attackParameter->convertFrom0to1 (0.5f) - std::sqrt (250.0f)) > 5.0e-4f
-        || std::abs (attackParameter->convertFrom0to1 (1.0f) - 250.0f) > 1.0e-4f
+        || std::abs (attackParameter->convertFrom0to1 (1.0f / 3.0f) - 10.0f) > 1.0e-4f
+        || std::abs (attackParameter->convertFrom0to1 (0.5f) - std::sqrt (1000.0f)) > 1.0e-3f
+        || std::abs (attackParameter->convertFrom0to1 (2.0f / 3.0f) - 100.0f) > 1.0e-3f
+        || std::abs (attackParameter->convertFrom0to1 (1.0f) - 1000.0f) > 1.0e-3f
         || std::abs (releaseParameter->convertFrom0to1 (0.0f) - 1.0f) > 1.0e-6f
         || std::abs (releaseParameter->convertFrom0to1 (1.0f / 3.0f) - 10.0f) > 1.0e-4f
         || std::abs (releaseParameter->convertFrom0to1 (0.5f) - std::sqrt (1000.0f)) > 1.0e-3f
@@ -233,13 +235,34 @@ int main()
                   << uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load() << ' '
                   << uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load() << ' '
                   << uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load() << ' '
-                  << attackParameter->convertFrom0to1 (0.5f) << ' '
+                  << attackParameter->convertFrom0to1 (1.0f / 3.0f) << ' '
                   << releaseParameter->convertFrom0to1 (0.5f) << ' '
                   << attackParameter->getNormalisableRange().interval << ' '
                   << releaseParameter->getNormalisableRange().interval << ' '
                   << levelParameter->getNormalisableRange().interval << '\n';
         return 61;
     }
+
+    PkDistAudioProcessor hostAutomationProcessor;
+    const auto setHostAutomationValue = [&hostAutomationProcessor] (
+        const char* parameterID, float value)
+    {
+        auto* parameter = hostAutomationProcessor.parameters.getParameter (parameterID);
+        parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+    };
+    setHostAutomationValue ("compansionReleaseMs", 200.0f);
+    setHostAutomationValue ("compansionAttackMs", 40.0f);
+    if (std::abs (hostAutomationProcessor.parameters.getRawParameterValue (
+                      "compansionReleaseMs")->load() - 40.0f) > 1.0e-4f)
+        return 80;
+    setHostAutomationValue ("compansionReleaseMs", 10.0f);
+    if (std::abs (hostAutomationProcessor.parameters.getRawParameterValue (
+                      "compansionReleaseMs")->load() - 40.0f) > 1.0e-4f)
+        return 81;
+    setHostAutomationValue ("compansionAttackMs", 5.0f);
+    if (std::abs (hostAutomationProcessor.parameters.getRawParameterValue (
+                      "compansionReleaseMs")->load() - 5.0f) > 1.0e-4f)
+        return 82;
 
     auto* frequencyParameter = uiProcessor.parameters.getParameter ("frequency");
     if (std::abs (frequencyParameter->convertFrom0to1 (0.0f) - 0.1f) > 1.0e-6f
@@ -481,9 +504,14 @@ int main()
         parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
     };
 
+    auto* attackSlider = findSlider ("compansionAttackMs");
     auto* releaseSlider = findSlider ("compansionReleaseMs");
     auto* releaseValue = findEditableValue ("compansionReleaseMs");
-    if (releaseSlider == nullptr || releaseValue == nullptr
+    if (attackSlider == nullptr || releaseSlider == nullptr || releaseValue == nullptr
+        || std::abs (attackSlider->valueToProportionOfLength (1.0) - 0.0) > 1.0e-6
+        || std::abs (attackSlider->valueToProportionOfLength (10.0) - 1.0 / 3.0) > 1.0e-6
+        || std::abs (attackSlider->valueToProportionOfLength (100.0) - 2.0 / 3.0) > 1.0e-6
+        || std::abs (attackSlider->valueToProportionOfLength (1000.0) - 1.0) > 1.0e-6
         || std::abs (releaseSlider->valueToProportionOfLength (1.0) - 0.0) > 1.0e-6
         || std::abs (releaseSlider->valueToProportionOfLength (10.0) - 1.0 / 3.0) > 1.0e-6
         || std::abs (releaseSlider->valueToProportionOfLength (100.0) - 2.0 / 3.0) > 1.0e-6
@@ -642,8 +670,40 @@ int main()
     auto* attackValue = findEditableValue ("compansionAttackMs");
     if (! enterText (*attackValue, "13.7")
         || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load()
+                     - 13.7f) > 1.0e-4f
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("compansionReleaseMs")->load()
                      - 13.7f) > 1.0e-4f)
         return 63;
+
+    releaseSlider->setValue (80.0, juce::sendNotificationSync);
+    if (std::abs (releaseSlider->getValue() - 80.0) > 1.0e-4
+        || std::abs (attackSlider->getValue() - 13.7) > 1.0e-4)
+        return 73;
+    releaseSlider->setValue (1.0, juce::sendNotificationSync);
+    if (std::abs (releaseSlider->getValue() - 13.7) > 1.0e-4)
+        return 74;
+    if (! enterText (*releaseValue, "2")
+        || std::abs (releaseSlider->getValue() - 13.7) > 1.0e-4
+        || releaseValue->getText() != "13.70")
+        return 75;
+
+    releaseSlider->setValue (150.0, juce::sendNotificationSync);
+    attackSlider->setValue (25.0, juce::sendNotificationSync);
+    if (std::abs (releaseSlider->getValue() - 25.0) > 1.0e-4)
+        return 76;
+    releaseSlider->setValue (80.0, juce::sendNotificationSync);
+    if (std::abs (releaseSlider->getValue() - 80.0) > 1.0e-4)
+        return 77;
+
+    setHostFloat ("compansionReleaseMs", 200.0f);
+    setHostFloat ("compansionAttackMs", 40.0f);
+    if (std::abs (uiProcessor.parameters.getRawParameterValue (
+                      "compansionReleaseMs")->load() - 40.0f) > 1.0e-4f)
+        return 78;
+    setHostFloat ("compansionReleaseMs", 2.0f);
+    if (std::abs (uiProcessor.parameters.getRawParameterValue (
+                      "compansionReleaseMs")->load() - 40.0f) > 1.0e-4f)
+        return 79;
 
     amountValue->showEditor();
     if (auto* textEditor = amountValue->getCurrentTextEditor())

@@ -13,15 +13,17 @@ bool close (double a, double b, double tolerance)
     return std::abs (a - b) <= tolerance;
 }
 
-std::vector<float> renderIdentity (double independence, bool oversampling)
+std::vector<float> renderIdentity (double independence, bool oversampling,
+                                   double attackMilliseconds = 5.0,
+                                   double releaseMilliseconds = 150.0)
 {
     constexpr double sampleRate = 48000.0;
     constexpr int blockSize = 64;
     PkDistDspTargets targets;
     targets.amount = 1.0f;
     targets.compansion.levelIndependence = independence;
-    targets.compansion.attackMilliseconds = 5.0;
-    targets.compansion.releaseMilliseconds = 150.0;
+    targets.compansion.attackMilliseconds = attackMilliseconds;
+    targets.compansion.releaseMilliseconds = releaseMilliseconds;
     targets.oversamplingEnabled = oversampling;
     targets.preparedCurve = prepareTransferCurve (targets.curve);
 
@@ -103,9 +105,13 @@ int main()
     const auto attack = compansionEnvelopeCoefficient (5.0, 48000.0);
     const auto release = compansionEnvelopeCoefficient (150.0, 48000.0);
     const auto minimumRelease = compansionEnvelopeCoefficient (1.0, 48000.0);
+    const auto maximumRelease = compansionEnvelopeCoefficient (1000.0, 48000.0);
     if (! close (attack, std::exp (-1.0 / 240.0), 1.0e-14)
         || ! close (release, std::exp (-1.0 / 7200.0), 1.0e-14)
         || ! close (minimumRelease, std::exp (-1.0 / 48.0), 1.0e-14)
+        || ! close (compansionEnvelopeCoefficient (0.1, 48000.0), minimumRelease, 1.0e-14)
+        || ! close (maximumRelease, std::exp (-1.0 / 48000.0), 1.0e-14)
+        || ! close (compansionEnvelopeCoefficient (2000.0, 48000.0), maximumRelease, 1.0e-14)
         || ! close (stereoLinkedPeak (0.1f, -0.7f), 0.7, 1.0e-7))
     {
         std::cerr << "Detector coefficients or stereo link are incorrect.\n";
@@ -209,6 +215,18 @@ int main()
         std::cerr << "Compansion reciprocal did not cancel through the latency-free identity chain: "
                   << maxIdentityError << '\n';
         return 7;
+    }
+
+    const auto clampedRelease = renderIdentity (1.0, false, 100.0, 50.0);
+    const auto attackMatchedRelease = renderIdentity (1.0, false, 100.0, 100.0);
+    auto maxReleaseConstraintError = 0.0f;
+    for (size_t sample = 0; sample < clampedRelease.size(); ++sample)
+        maxReleaseConstraintError = std::max (maxReleaseConstraintError,
+            std::abs (clampedRelease[sample] - attackMatchedRelease[sample]));
+    if (maxReleaseConstraintError > 1.0e-7f)
+    {
+        std::cerr << "DSP did not clamp Release to Attack when the requested Release was shorter.\n";
+        return 20;
     }
 
     const auto oversampledPlain = renderIdentity (0.0, true);

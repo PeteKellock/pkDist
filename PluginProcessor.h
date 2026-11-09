@@ -59,6 +59,7 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     void run() override;
     void parameterChanged (const juce::String& parameterID, float newValue) override;
+    void enforceCompansionRelease (bool attackChanged);
     void publishNormalizationSnapshot (const TransferCurveParameters& snapshot);
     bool readNormalizationSnapshot (TransferCurveParameters& snapshot, uint64_t& sequence) const;
     void publishPreparedSnapshot (const PreparedTransferCurve& snapshot) noexcept;
@@ -94,6 +95,7 @@ private:
 
     std::atomic<bool> linearRandomMode { false };
     std::atomic<bool> restoringState { false };
+    std::atomic_flag compansionParameterUpdateInProgress = ATOMIC_FLAG_INIT;
     std::atomic<uint64_t> randomRequestSequence { 0 };
     std::atomic<uint64_t> randomRequestHandledSequence { 0 };
     std::atomic<uint64_t> randomFractionsSequence { 0 };

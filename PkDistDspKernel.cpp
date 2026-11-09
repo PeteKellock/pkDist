@@ -156,10 +156,21 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
     for (int chunkStart = 0; chunkStart < numSamples; chunkStart += preparedBlockSize)
     {
         const auto chunkSize = juce::jmin (preparedBlockSize, numSamples - chunkStart);
+        const auto attackMilliseconds = std::isfinite (targets.compansion.attackMilliseconds)
+            ? std::clamp (targets.compansion.attackMilliseconds,
+                          compansionMinimumTimeMilliseconds, compansionMaximumTimeMilliseconds)
+            : compansionMinimumTimeMilliseconds;
+        const auto requestedReleaseMilliseconds = std::isfinite (
+                targets.compansion.releaseMilliseconds)
+            ? std::clamp (targets.compansion.releaseMilliseconds,
+                          compansionMinimumTimeMilliseconds, compansionMaximumTimeMilliseconds)
+            : attackMilliseconds;
+        const auto releaseMilliseconds = std::max (attackMilliseconds,
+                                                    requestedReleaseMilliseconds);
         const auto attackCoefficient = compansionEnvelopeCoefficient (
-            targets.compansion.attackMilliseconds, processingSampleRate);
+            attackMilliseconds, processingSampleRate);
         const auto releaseCoefficient = compansionEnvelopeCoefficient (
-            targets.compansion.releaseMilliseconds, processingSampleRate);
+            releaseMilliseconds, processingSampleRate);
         auto* alignedGains = compansionGainBuffers.getWritePointer (0);
         for (int sample = 0; sample < chunkSize; ++sample)
         {

@@ -13,6 +13,8 @@ struct CompansionParameters
 constexpr double compansionMaximumBoostDb = 60.0;
 constexpr double compansionMaximumGain = 1000.0;
 constexpr double compansionMaximumRatio = 32.0;
+constexpr double compansionMinimumTimeMilliseconds = 1.0;
+constexpr double compansionMaximumTimeMilliseconds = 1000.0;
 
 inline double compansionRatioExponentFromSlider (double levelIndependence) noexcept
 {
@@ -53,7 +55,10 @@ inline double compansionSliderFromRatio (double ratio) noexcept
 
 inline double compansionEnvelopeCoefficient (double milliseconds, double sampleRate) noexcept
 {
-    const auto safeMilliseconds = std::max (milliseconds, 0.001);
+    const auto safeMilliseconds = std::isfinite (milliseconds)
+        ? std::clamp (milliseconds, compansionMinimumTimeMilliseconds,
+                      compansionMaximumTimeMilliseconds)
+        : compansionMinimumTimeMilliseconds;
     const auto safeSampleRate = std::max (sampleRate, 1.0);
     return std::exp (-1.0 / (0.001 * safeMilliseconds * safeSampleRate));
 }
