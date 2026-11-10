@@ -71,7 +71,12 @@ int main()
     stagesOnly.normalizeEveryStage = true;
     const auto stagesPrepared = prepareTransferCurve (stagesOnly, 2);
     const auto polynomialRange = estimateTransferCurveRange (
-        [&] (double x) { return evaluatePolynomialStage (x, stagesOnly); });
+        [&] (double x)
+        {
+            const auto afterLinear = evaluateLinearStage (x, stagesOnly);
+            return evaluatePolynomialStage (evaluateExponentialLogStage (afterLinear, stagesOnly),
+                                            stagesOnly);
+        });
     if (stagesPrepared.stages[0].scale != 1.0 || stagesPrepared.stages[0].offset != 0.0
         || stagesPrepared.stages[1].scale != 1.0 || stagesPrepared.stages[1].offset != 0.0
         || ! near (applyCurveNormalization (polynomialRange.first, stagesPrepared.stages[2]),
@@ -455,6 +460,56 @@ int main()
     rmsIdentity.rmsNormalize = false;
     if (! near (calculateTransferCurveGain (rmsIdentity), 1.0, 1.0e-12))
         return 8;
+
+    auto parsedOrder = defaultTransferCurveStageOrder;
+    if (! parseTransferCurveStageOrder ("c-sPeL!", parsedOrder)
+        || formatTransferCurveStageOrder (parsedOrder) != "CSPEL"
+        || parseTransferCurveStageOrder ("LEP", parsedOrder)
+        || formatTransferCurveStageOrder (parsedOrder) != "CSPEL"
+        || parseTransferCurveStageOrder ("LEPPSC", parsedOrder)
+        || formatTransferCurveStageOrder (parsedOrder) != "CSPEL")
+        return 60;
+
+    auto permutation = defaultTransferCurveStageOrder;
+    auto permutationCount = 0;
+    auto permutationCurve = normalizedCase;
+    permutationCurve.normalizeEveryStage = true;
+    permutationCurve.normalizeTC = true;
+    do
+    {
+        permutationCurve.stageOrder = permutation;
+        const auto prepared = prepareTransferCurve (permutationCurve,
+                                                     static_cast<uint64_t> (permutationCount));
+        if (prepared.normalizationDiagnostic)
+            return 61;
+        auto permutationMinimum = std::numeric_limits<double>::infinity();
+        auto permutationMaximum = -std::numeric_limits<double>::infinity();
+        for (int sample = 0; sample <= 4096; ++sample)
+        {
+            const auto x = -1.0 + 2.0 * sample / 4096.0;
+            const auto y = evaluatePreparedTransferCurve (x, prepared);
+            if (! std::isfinite (y)
+                || ! std::isfinite (evaluateTransferCurve (x, permutationCurve)))
+                return 62;
+            permutationMinimum = std::min (permutationMinimum, y);
+            permutationMaximum = std::max (permutationMaximum, y);
+        }
+        if (permutationMaximum < 0.95 || permutationMinimum > -0.95)
+        {
+            std::cerr << "Permutation normalization range failed for "
+                      << formatTransferCurveStageOrder (permutation) << ": "
+                      << permutationMinimum << ".." << permutationMaximum << '\n';
+            return 64;
+        }
+        ++permutationCount;
+    }
+    while (std::next_permutation (permutation.begin(), permutation.end(),
+        [] (TransferCurveStage left, TransferCurveStage right)
+        {
+            return static_cast<uint8_t> (left) < static_cast<uint8_t> (right);
+        }));
+    if (permutationCount != 120)
+        return 63;
 
     std::cout << "Transfer curves and static RMS normalization checks passed.\n";
     return 0;

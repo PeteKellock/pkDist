@@ -13,7 +13,7 @@ constexpr std::array<const char*, 15> curveParameterIDs
       "expLogMix" };
 constexpr std::array<const char*, 4> linearParameterIDs
     { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
-constexpr size_t preparedMailboxSize = 45;
+constexpr size_t preparedMailboxSize = 50;
 
 bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -41,7 +41,8 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
         && a.linearRandomFractions == b.linearRandomFractions
         && a.rmsNormalize == b.rmsNormalize
         && a.normalizeTC == b.normalizeTC
-        && a.normalizeEveryStage == b.normalizeEveryStage;
+        && a.normalizeEveryStage == b.normalizeEveryStage
+        && a.stageOrder == b.stageOrder;
 }
 
 std::array<float, 26> getCurveValues (const TransferCurveParameters& p)
@@ -329,7 +330,23 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
     p.rmsNormalize = rmsNormalizeParameter->load (std::memory_order_relaxed) >= 0.5f;
     p.normalizeTC = normalizeTCParameter->load (std::memory_order_relaxed) >= 0.5f;
     p.normalizeEveryStage = normalizeEveryStageParameter->load (std::memory_order_relaxed) >= 0.5f;
+    p.stageOrder = getTransferCurveStageOrder();
     return p;
+}
+
+TransferCurveStageOrder PkDistAudioProcessor::getTransferCurveStageOrder() const noexcept
+{
+    return decodeTransferCurveStageOrder (static_cast<uint16_t> (
+        stageOrderPacked.load (std::memory_order_acquire)));
+}
+
+bool PkDistAudioProcessor::setTransferCurveStageOrder (
+    const TransferCurveStageOrder& order) noexcept
+{
+    if (! isValidTransferCurveStageOrder (order))
+        return false;
+    stageOrderPacked.store (encodeTransferCurveStageOrder (order), std::memory_order_release);
+    return true;
 }
 
 PreparedTransferCurve PkDistAudioProcessor::getPreparedTransferCurve() const noexcept
@@ -496,6 +513,9 @@ void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurvePara
     const auto values = getCurveValues (p);
     for (size_t i = 0; i < values.size(); ++i)
         normalizationMailbox[i].store (values[i], std::memory_order_seq_cst);
+    for (size_t i = 0; i < p.stageOrder.size(); ++i)
+        normalizationMailbox[26 + i].store (static_cast<float> (p.stageOrder[i]),
+                                            std::memory_order_seq_cst);
     normalizationMailboxRmsEnabled.store (p.rmsNormalize, std::memory_order_seq_cst);
     normalizationMailboxLinearRandomMode.store (
         p.linearMode == LinearCurveMode::random, std::memory_order_seq_cst);
@@ -513,7 +533,7 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     if (before == 0 || (before & 1u) != 0)
         return false;
 
-    std::array<float, 26> values {};
+    std::array<float, 31> values {};
     for (size_t i = 0; i < values.size(); ++i)
         values[i] = normalizationMailbox[i].load (std::memory_order_seq_cst);
     const auto rmsEnabled = normalizationMailboxRmsEnabled.load (std::memory_order_seq_cst);
@@ -550,6 +570,11 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     p.rmsNormalize = rmsEnabled;
     p.normalizeTC = normalizeTC;
     p.normalizeEveryStage = normalizeEveryStage;
+    for (size_t i = 0; i < p.stageOrder.size(); ++i)
+        p.stageOrder[i] = static_cast<TransferCurveStage> (
+            juce::roundToInt (values[26 + i]));
+    if (! isValidTransferCurveStageOrder (p.stageOrder))
+        p.stageOrder = defaultTransferCurveStageOrder;
     sequence = after;
     return true;
 }
@@ -577,6 +602,8 @@ void PkDistAudioProcessor::publishPreparedSnapshot (const PreparedTransferCurve&
     values[index++] = snapshot.parameters.linearMode == LinearCurveMode::random ? 1u : 0u;
     values[index++] = snapshot.normalizationDiagnostic ? 1u : 0u;
     values[index++] = snapshot.generation;
+    for (const auto stage : snapshot.parameters.stageOrder)
+        values[index++] = static_cast<uint64_t> (stage);
     for (size_t i = 0; i < values.size(); ++i)
         preparedMailbox[i].store (values[i], std::memory_order_relaxed);
     preparedMailboxSequence.store (sequence + 2, std::memory_order_release);
@@ -633,6 +660,11 @@ bool PkDistAudioProcessor::readPreparedSnapshot (PreparedTransferCurve& snapshot
             ? LinearCurveMode::random : LinearCurveMode::twoSegment;
         snapshot.normalizationDiagnostic = values[index++] != 0;
         snapshot.generation = values[index];
+        ++index;
+        for (auto& stage : snapshot.parameters.stageOrder)
+            stage = static_cast<TransferCurveStage> (values[index++]);
+        if (! isValidTransferCurveStageOrder (snapshot.parameters.stageOrder))
+            snapshot.parameters.stageOrder = defaultTransferCurveStageOrder;
         return true;
     }
     return false;
@@ -812,6 +844,8 @@ void PkDistAudioProcessor::getStateInformation (juce::MemoryBlock& destination)
         return snapshot;
     }();
     state.setProperty ("linearStateVersion", 1, nullptr);
+    state.setProperty ("transferCurveSequence",
+                       juce::String (formatTransferCurveStageOrder (getTransferCurveStageOrder())), nullptr);
     state.setProperty ("linearRandomMode", linearRandomMode.load (std::memory_order_acquire), nullptr);
     for (size_t i = 0; i < fractions.size(); ++i)
         state.setProperty ("linearRandomFraction" + juce::String (static_cast<int> (i)),
@@ -828,6 +862,9 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         const auto restoredState = juce::ValueTree::fromXml (*xml);
         const auto restoreRandomMode = static_cast<bool> (
             restoredState.getProperty ("linearRandomMode", false));
+        auto restoredOrder = defaultTransferCurveStageOrder;
+        const auto orderText = restoredState.getProperty ("transferCurveSequence").toString().toStdString();
+        parseTransferCurveStageOrder (orderText, restoredOrder);
         std::array<float, 7> restoredFractions {};
         for (size_t i = 0; i < restoredFractions.size(); ++i)
             restoredFractions[i] = static_cast<float> (restoredState.getProperty (
@@ -837,6 +874,7 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         const auto request = randomRequestSequence.fetch_add (1, std::memory_order_acq_rel) + 1;
         randomRequestHandledSequence.store (request, std::memory_order_release);
         parameters.replaceState (restoredState);
+        setTransferCurveStageOrder (restoredOrder);
         linearRandomMode.store (restoreRandomMode, std::memory_order_release);
         publishRandomFractions (restoredFractions);
         restoringState.store (false, std::memory_order_release);

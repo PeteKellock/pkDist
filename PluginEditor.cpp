@@ -71,6 +71,7 @@ bool sameParameters (const TransferCurveParameters& a, const TransferCurveParame
         && a.linearSegments == b.linearSegments
         && sameFloat (a.linearMaxDeviation, b.linearMaxDeviation)
         && a.linearRandomFractions == b.linearRandomFractions
+        && a.stageOrder == b.stageOrder
         && a.rmsNormalize == b.rmsNormalize
         && a.normalizeTC == b.normalizeTC
         && a.normalizeEveryStage == b.normalizeEveryStage;
@@ -149,6 +150,20 @@ void makeValueLabelEditable (EditableValueLabel& label, juce::Slider& slider,
         refreshDisplay();
     };
 }
+}
+
+juce::String PkDistAudioProcessorEditor::StageSequenceInputFilter::filterNewText (
+    juce::TextEditor&, const juce::String& input)
+{
+    auto result = juce::String {};
+    for (auto character : input)
+    {
+        character = juce::CharacterFunctions::toUpperCase (character);
+        if (character == 'L' || character == 'E' || character == 'P'
+            || character == 'S' || character == 'C')
+            result += juce::String::charToString (character);
+    }
+    return result;
 }
 
 PkDistLookAndFeel::PkDistLookAndFeel()
@@ -702,9 +717,32 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     dspLoadLabel.setJustificationType (juce::Justification::centredLeft);
     dspLoadLabel.setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
     addAndMakeVisible (dspLoadLabel);
+    sequenceLabel.setText ("TC Sequence", juce::dontSendNotification);
+    sequenceLabel.setName ("tcSequenceLabel");
+    sequenceLabel.setJustificationType (juce::Justification::centredLeft);
+    sequenceLabel.setFont (juce::Font (juce::FontOptions (uiFont (18.0f))));
+    addAndMakeVisible (sequenceLabel);
+    sequenceEditor.setInputFilter (&sequenceInputFilter, false);
+    sequenceEditor.setName ("tcSequenceEditor");
+    sequenceEditor.setInputRestrictions (5);
+    sequenceEditor.setText ("LEPSC", juce::dontSendNotification);
+    sequenceEditor.setJustification (juce::Justification::centred);
+    sequenceEditor.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff252729));
+    sequenceEditor.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff51555a));
+    sequenceEditor.setColour (juce::TextEditor::textColourId, juce::Colour (0xfff2f2f2));
+    sequenceEditor.onReturnKey = [this] { commitStageSequence(); };
+    sequenceEditor.onFocusLost = [this] { commitStageSequence(); };
+    addAndMakeVisible (sequenceEditor);
+    randomizeSequenceButton.onClick = [this] { randomizeStageSequence(); };
+    randomizeSequenceButton.setName ("randomizeSequence");
+    addAndMakeVisible (randomizeSequenceButton);
     graphDisplay.onTimerTick = [this]
     {
         const auto prepared = pluginProcessor.getPreparedTransferCurve();
+        if (! sequenceEditor.hasKeyboardFocus (true))
+            sequenceEditor.setText (pluginProcessor.getTransferCurveStageOrder().size() == 5
+                ? formatTransferCurveStageOrder (pluginProcessor.getTransferCurveStageOrder())
+                : "LEPSC", juce::dontSendNotification);
         dspLoadLabel.setText (prepared.normalizationDiagnostic
             ? "TC normalization fallback"
             : "DSP Load: " + juce::String (pluginProcessor.getDspLoad(), 1) + "%",
@@ -1086,4 +1124,31 @@ void PkDistAudioProcessorEditor::resized()
                            globalButtonWidth, globalButtonHeight);
     randomizeButton.setBounds (globalButtonsX + globalButtonWidth + globalButtonGap,
                                globalButtonsY, globalButtonWidth, globalButtonHeight);
+    const auto sequenceY = globalButtonsY + globalButtonHeight + ui (7);
+    sequenceLabel.setBounds (globalButtonsX, sequenceY, ui (112), ui (30));
+    sequenceEditor.setBounds (globalButtonsX + ui (116), sequenceY, ui (92), ui (30));
+    randomizeSequenceButton.setBounds (globalButtonsX + ui (214), sequenceY,
+                                       ui (96), ui (30));
+}
+
+void PkDistAudioProcessorEditor::commitStageSequence()
+{
+    auto order = defaultTransferCurveStageOrder;
+    const auto text = sequenceEditor.getText().toStdString();
+    if (parseTransferCurveStageOrder (text, order))
+        pluginProcessor.setTransferCurveStageOrder (order);
+    sequenceEditor.setText (
+        formatTransferCurveStageOrder (pluginProcessor.getTransferCurveStageOrder()),
+        juce::dontSendNotification);
+}
+
+void PkDistAudioProcessorEditor::randomizeStageSequence()
+{
+    auto order = defaultTransferCurveStageOrder;
+    auto& random = juce::Random::getSystemRandom();
+    for (int i = static_cast<int> (order.size()) - 1; i > 0; --i)
+        std::swap (order[static_cast<size_t> (i)],
+                   order[static_cast<size_t> (random.nextInt (i + 1))]);
+    pluginProcessor.setTransferCurveStageOrder (order);
+    sequenceEditor.setText (formatTransferCurveStageOrder (order), juce::dontSendNotification);
 }

@@ -165,6 +165,10 @@ int main()
     }
 
     linearSnapshot = processor.getTransferCurveParameters();
+    auto persistedOrder = defaultTransferCurveStageOrder;
+    if (! parseTransferCurveStageOrder ("CSPEL", persistedOrder)
+        || ! processor.setTransferCurveStageOrder (persistedOrder))
+        return 80;
     juce::MemoryBlock savedState;
     processor.getStateInformation (savedState);
     PkDistAudioProcessor restoredProcessor;
@@ -181,6 +185,21 @@ int main()
         std::cerr << "Linear active mode, controls, or random fractions failed state restoration.\n";
         return 10;
     }
+    if (restored.stageOrder != persistedOrder)
+        return 81;
+    PkDistAudioProcessor oldStateTarget;
+    PkDistAudioProcessor oldStateSource;
+    auto oldTree = oldStateSource.parameters.copyState();
+    std::unique_ptr<juce::XmlElement> oldXml (oldTree.createXml());
+    if (oldXml == nullptr)
+        return 82;
+    juce::MemoryBlock oldBinary;
+    juce::AudioProcessor::copyXmlToBinary (*oldXml, oldBinary);
+    oldStateTarget.setTransferCurveStageOrder (persistedOrder);
+    oldStateTarget.setStateInformation (oldBinary.getData(),
+                                        static_cast<int> (oldBinary.getSize()));
+    if (oldStateTarget.getTransferCurveStageOrder() != defaultTransferCurveStageOrder)
+        return 83;
 
     processor.parameters.getParameter ("rmsNormalize")->setValueNotifyingHost (1.0f);
     processOversizedBlock (processor, false);
@@ -210,6 +229,8 @@ int main()
     processor.parameters.getParameter ("levelIndependence")->setValueNotifyingHost (1.0f);
     processor.parameters.getParameter ("oversampling4x")->setValueNotifyingHost (1.0f);
     processor.parameters.getParameter ("removeDc")->setValueNotifyingHost (1.0f);
+    if (! processor.setTransferCurveStageOrder (persistedOrder))
+        return 84;
     const auto changedParameters = processor.getTransferCurveParameters();
     const auto changedCurve = prepareTransferCurve (changedParameters);
     referenceCompansion.levelIndependence = 1.0;
@@ -367,6 +388,20 @@ int main()
         auto* dc = findToggle ("Remove DC");
         auto* reset = findNamedButton ("resetAll");
         auto* randomize = findNamedButton ("randomizeAll");
+        auto* randomizeSequence = findNamedButton ("randomizeSequence");
+        juce::TextEditor* sequenceEditor = nullptr;
+        juce::Label* sequenceLabel = nullptr;
+        for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+        {
+            if (auto* candidate = dynamic_cast<juce::TextEditor*> (
+                    editor->getChildComponent (index));
+                candidate != nullptr && candidate->getName() == "tcSequenceEditor")
+                sequenceEditor = candidate;
+            if (auto* candidate = dynamic_cast<juce::Label*> (
+                    editor->getChildComponent (index));
+                candidate != nullptr && candidate->getName() == "tcSequenceLabel")
+                sequenceLabel = candidate;
+        }
         juce::Label* compansionHeading = nullptr;
         for (auto index = 0; index < editor->getNumChildComponents(); ++index)
             if (auto* label = dynamic_cast<juce::Label*> (editor->getChildComponent (index));
@@ -382,7 +417,9 @@ int main()
                 dspLoad = label;
         if (oversampling == nullptr || finalTC == nullptr || stageTC == nullptr
             || rms == nullptr || dc == nullptr || dspLoad == nullptr || reset == nullptr
-            || randomize == nullptr || compansionHeading == nullptr
+            || randomize == nullptr || randomizeSequence == nullptr
+            || sequenceEditor == nullptr || sequenceLabel == nullptr
+            || compansionHeading == nullptr
             || reset->getButtonText() != "Reset All"
             || randomize->getButtonText() != "Randomize All"
             || std::any_of (compansionSliders.begin(), compansionSliders.end(),
@@ -408,7 +445,16 @@ int main()
             && ! randomize->getBounds().intersects (finalTC->getBounds())
             && ! randomize->getBounds().intersects (stageTC->getBounds())
             && ! randomize->getBounds().intersects (rms->getBounds())
-            && ! randomize->getBounds().intersects (dc->getBounds());
+            && ! randomize->getBounds().intersects (dc->getBounds())
+            && ! sequenceLabel->getBounds().intersects (sequenceEditor->getBounds())
+            && ! sequenceEditor->getBounds().intersects (randomizeSequence->getBounds())
+            && ! sequenceLabel->getBounds().intersects (buttonPair)
+            && ! sequenceEditor->getBounds().intersects (buttonPair)
+            && ! randomizeSequence->getBounds().intersects (buttonPair)
+            && ! sequenceLabel->getBounds().intersects (oversampling->getBounds())
+            && ! sequenceLabel->getBounds().intersects (finalTC->getBounds())
+            && ! sequenceLabel->getBounds().intersects (rms->getBounds())
+            && ! sequenceEditor->getBounds().intersects (randomizeSequence->getBounds());
         if (! (oversampling->getY() == dspLoad->getY()
             && finalTC->getY() == stageTC->getY()
             && rms->getY() == dc->getY()
@@ -424,6 +470,17 @@ int main()
             && reset->getBottom() <= rms->getBottom()
             && buttonsAvoidOptions))
             return false;
+        if (! editor->getLocalBounds().contains (sequenceLabel->getBounds())
+            || ! editor->getLocalBounds().contains (sequenceEditor->getBounds())
+            || ! editor->getLocalBounds().contains (randomizeSequence->getBounds())
+            || sequenceLabel->getText() != "TC Sequence"
+            || randomizeSequence->getButtonText() != "Rand Seq"
+            || sequenceLabel->getBounds().intersects (compansionHeading->getBounds()))
+            return false;
+        for (const auto* slider : compansionSliders)
+            if (sequenceEditor->getBounds().intersects (slider->getBounds())
+                || randomizeSequence->getBounds().intersects (slider->getBounds()))
+                return false;
 
         constexpr std::array<const char*, 3> compansionIDs
             { "levelIndependence", "compansionAttackMs", "compansionReleaseMs" };
@@ -1144,6 +1201,8 @@ int main()
     setHostFloat ("levelIndependence", 0.31f);
     setHostFloat ("compansionAttackMs", 9.876f);
     setHostFloat ("compansionReleaseMs", 321.123f);
+    if (! uiProcessor.setTransferCurveStageOrder (persistedOrder))
+        return 85;
     std::array<float, unrelatedSettingIDs.size()> settingsBeforeGlobalReset {};
     for (size_t i = 0; i < unrelatedSettingIDs.size(); ++i)
         settingsBeforeGlobalReset[i] = uiProcessor.parameters.getRawParameterValue (
@@ -1167,6 +1226,7 @@ int main()
         || resetCurve.linearSegments != 3 || std::abs (resetCurve.linearMaxDeviation) > 1.0e-6
         || ! resetCurve.normalizeTC || ! resetCurve.normalizeEveryStage
         || ! globalResetSlidersAtDefaults || ! globalResetPreservedSettings
+        || uiProcessor.getTransferCurveStageOrder() != persistedOrder
         || std::any_of (resetCurve.linearRandomFractions.begin(),
                         resetCurve.linearRandomFractions.end(), [] (double value) { return value != 0.0; }))
     {
@@ -1211,6 +1271,8 @@ int main()
         globalRandomizePreservedSettings &= std::abs (
             uiProcessor.parameters.getRawParameterValue (unrelatedSettingIDs[i])->load()
             - settingsBeforeGlobalRandomize[i]) <= 1.0e-5f;
+    if (uiProcessor.getTransferCurveStageOrder() != persistedOrder)
+        return 86;
     if (randomizedCurve.linearMode != LinearCurveMode::random
         || randomizedCurve.linearPosition < 0.001 || randomizedCurve.linearPosition > 0.999
         || randomizedCurve.linearDeviation < -1.0 || randomizedCurve.linearDeviation > 1.0

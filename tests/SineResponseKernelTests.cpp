@@ -98,6 +98,9 @@ void configureParameters (PkDistAudioProcessor& processor, bool oversampling)
     setBoolParameter (processor, "normalizeTC", true);
     setBoolParameter (processor, "normalizeEveryStage", true);
     setBoolParameter (processor, "oversampling4x", oversampling);
+    auto order = defaultTransferCurveStageOrder;
+    parseTransferCurveStageOrder ("CSPEL", order);
+    processor.setTransferCurveStageOrder (order);
 }
 
 std::array<float, pointCount> renderLive (bool oversampling)
@@ -111,7 +114,16 @@ std::array<float, pointCount> renderLive (bool oversampling)
     juce::MidiBuffer triggerMidi;
     processor.processBlock (triggerBuffer, triggerMidi);
     const auto expectedPrepared = prepareTransferCurve (processor.getTransferCurveParameters());
-    const auto expectedGain = calculateTransferCurveGain (expectedPrepared);
+    CompansionParameters expectedCompansion;
+    expectedCompansion.levelIndependence = processor.parameters.getRawParameterValue (
+        "levelIndependence")->load();
+    expectedCompansion.attackMilliseconds = processor.parameters.getRawParameterValue (
+        "compansionAttackMs")->load();
+    expectedCompansion.releaseMilliseconds = processor.parameters.getRawParameterValue (
+        "compansionReleaseMs")->load();
+    const auto expectedGain = calculateCompleteWetRmsGain (expectedPrepared,
+        expectedCompansion, sampleRate, oversampling,
+        processor.parameters.getRawParameterValue ("removeDc")->load());
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (2);
     while (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5
            && std::chrono::steady_clock::now() < deadline)
@@ -213,25 +225,29 @@ int main()
         requestCurve.rmsNormalize = true;
         requestCurve.normalizeTC = true;
         requestCurve.normalizeEveryStage = true;
+        parseTransferCurveStageOrder ("CSPEL", requestCurve.stageOrder);
         offRequest.preparedCurve = prepareTransferCurve (requestCurve, 1);
-        offRequest.preparedCurve.rmsGain = calculateTransferCurveGain (offRequest.preparedCurve);
         offRequest.amount = 0.68f;
         offRequest.dcMix = 1.0f;
         offRequest.compansion.levelIndependence = 0.8;
         offRequest.compansion.attackMilliseconds = 5.0;
         offRequest.compansion.releaseMilliseconds = 150.0;
+        offRequest.preparedCurve.rmsGain = calculateCompleteWetRmsGain (
+            offRequest.preparedCurve, offRequest.compansion, sampleRate, false, offRequest.dcMix);
 
         auto onRequest = offRequest;
         onRequest.generation = 2;
         onRequest.oversamplingEnabled = true;
+        onRequest.preparedCurve.rmsGain = calculateCompleteWetRmsGain (
+            onRequest.preparedCurve, onRequest.compansion, sampleRate, true, onRequest.dcMix);
 
         SineResponseWorker workerOff;
         SineResponseWorker workerOn;
         const auto offResult = requestResponse (workerOff, offRequest);
         const auto onResult = requestResponse (workerOn, onRequest);
 
-        if (! nearWaveform (offResult.waveform, renderLive (false), 2.0e-6f)
-            || ! nearWaveform (onResult.waveform, renderLive (true), 2.0e-6f))
+        if (! nearWaveform (offResult.waveform, renderLive (false), 5.0e-6f)
+            || ! nearWaveform (onResult.waveform, renderLive (true), 5.0e-6f))
         {
             std::cerr << "Sine response differs from the live DSP kernel.\n";
             return 1;

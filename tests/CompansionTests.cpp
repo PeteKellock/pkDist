@@ -71,6 +71,62 @@ bool offsetSilenceRemainsFinite()
     return sawOffset;
 }
 
+bool sequenceTransitionIsSmooth (bool normalizeCurve)
+{
+    constexpr int blockSize = 64;
+    PkDistDspTargets targets;
+    targets.amount = 1.0f;
+    targets.curve.a1 = 0.65;
+    targets.curve.a2 = 0.48;
+    targets.curve.a3 = -0.21;
+    targets.curve.depth = 0.62;
+    targets.curve.frequency = 0.8;
+    targets.curve.clippingAmount = 0.3;
+    targets.curve.threshold = 0.4;
+    targets.curve.normalizeTC = normalizeCurve;
+    targets.curve.normalizeEveryStage = normalizeCurve;
+    targets.preparedCurve = prepareTransferCurve (targets.curve, 1);
+    const auto input = 0.57;
+    const auto oldOutput = evaluatePreparedTransferCurve (input, targets.preparedCurve);
+
+    PkDistDspKernel kernel;
+    kernel.prepare (48000.0, blockSize, 2, targets);
+    for (int block = 0; block < 100; ++block)
+    {
+        juce::AudioBuffer<float> buffer (2, blockSize);
+        for (int sample = 0; sample < blockSize; ++sample)
+            buffer.setSample (0, sample, static_cast<float> (input));
+        kernel.process (buffer, 1, targets);
+    }
+
+    auto changedOrder = defaultTransferCurveStageOrder;
+    if (! parseTransferCurveStageOrder ("CSPEL", changedOrder))
+        return false;
+    targets.curve.stageOrder = changedOrder;
+    targets.preparedCurve = prepareTransferCurve (targets.curve, 2);
+    const auto newOutput = evaluatePreparedTransferCurve (input, targets.preparedCurve);
+    if (std::abs (newOutput - oldOutput) < 0.001)
+    {
+        std::cerr << "Sequence output difference too small: old=" << oldOutput
+                  << " new=" << newOutput << " normalized=" << normalizeCurve << '\n';
+        return false;
+    }
+
+    juce::AudioBuffer<float> transition (2, blockSize);
+    for (int sample = 0; sample < blockSize; ++sample)
+        transition.setSample (0, sample, static_cast<float> (input));
+    kernel.process (transition, 1, targets);
+    const auto first = transition.getSample (0, 0);
+    const auto last = transition.getSample (0, blockSize - 1);
+    const auto smooth = std::abs (first - oldOutput) < std::abs (newOutput - oldOutput) * 0.2
+        && std::abs (last - newOutput) < std::abs (first - newOutput);
+    if (! smooth)
+        std::cerr << "Transition values: old=" << oldOutput << " new=" << newOutput
+                  << " first=" << first << " last=" << last << " normalized="
+                  << normalizeCurve << '\n';
+    return smooth;
+}
+
 float renderWithRmsGain (bool normalizeTC, bool normalizeEveryStage)
 {
     constexpr int blockSize = 64;
@@ -102,6 +158,11 @@ float renderWithRmsGain (bool normalizeTC, bool normalizeEveryStage)
 
 int main()
 {
+    if (! sequenceTransitionIsSmooth (false) || ! sequenceTransitionIsSmooth (true))
+    {
+        std::cerr << "Stage sequence changes were not smoothly crossfaded.\n";
+        return 90;
+    }
     const auto attack = compansionEnvelopeCoefficient (5.0, 48000.0);
     const auto release = compansionEnvelopeCoefficient (150.0, 48000.0);
     const auto minimumRelease = compansionEnvelopeCoefficient (1.0, 48000.0);

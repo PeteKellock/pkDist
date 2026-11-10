@@ -172,8 +172,16 @@ public:
     void resized() override;
 
 private:
+    class StageSequenceInputFilter final : public juce::TextEditor::InputFilter
+    {
+    public:
+        juce::String filterNewText (juce::TextEditor&, const juce::String& input) override;
+    };
+
     void updateAmountValue();
     void updateReversalControlState();
+    void commitStageSequence();
+    void randomizeStageSequence();
 
     PkDistAudioProcessor& pluginProcessor;
     PkDistLookAndFeel lookAndFeel;
@@ -216,6 +224,10 @@ private:
     };
     juce::TextButton resetButton { "Reset All" };
     juce::TextButton randomizeButton { "Randomize All" };
+    juce::Label sequenceLabel;
+    juce::TextEditor sequenceEditor;
+    StageSequenceInputFilter sequenceInputFilter;
+    juce::TextButton randomizeSequenceButton { "Rand Seq" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 15> sliderAttachments;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> rmsAttachment;
