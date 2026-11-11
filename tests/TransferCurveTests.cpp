@@ -481,19 +481,23 @@ int main()
         return 8;
 
     auto parsedOrder = defaultTransferCurveStageOrder;
-    if (! parseTransferCurveStageOrder ("c-sPeL!", parsedOrder)
-        || formatTransferCurveStageOrder (parsedOrder) != "CSPEL"
+    if (! parseTransferCurveStageOrder ("c-sPeLf!", parsedOrder)
+        || formatTransferCurveStageOrder (parsedOrder) != "CSPELF"
         || parseTransferCurveStageOrder ("LEP", parsedOrder)
-        || formatTransferCurveStageOrder (parsedOrder) != "CSPEL"
-        || parseTransferCurveStageOrder ("LEPPSC", parsedOrder)
-        || formatTransferCurveStageOrder (parsedOrder) != "CSPEL")
+        || formatTransferCurveStageOrder (parsedOrder) != "CSPELF"
+        || parseTransferCurveStageOrder ("LEPPSCF", parsedOrder)
+        || formatTransferCurveStageOrder (parsedOrder) != "CSPELF")
         return 60;
+    if (! parseLegacyTransferCurveStageOrder ("e-cPsL", parsedOrder)
+        || formatTransferCurveStageOrder (parsedOrder) != "ECPSLF")
+        return 65;
 
     auto permutation = defaultTransferCurveStageOrder;
     auto permutationCount = 0;
     auto permutationCurve = normalizedCase;
     permutationCurve.normalizeEveryStage = true;
     permutationCurve.normalizeTC = true;
+    permutationCurve.activeStages[static_cast<size_t> (TransferCurveStage::filterLowPass)] = true;
     do
     {
         permutationCurve.stageOrder = permutation;
@@ -501,6 +505,10 @@ int main()
                                                      static_cast<uint64_t> (permutationCount));
         if (prepared.normalizationDiagnostic)
             return 61;
+        const auto filterIndex = static_cast<size_t> (TransferCurveStage::filterLowPass);
+        if (prepared.stages[filterIndex].scale != 1.0
+            || prepared.stages[filterIndex].offset != 0.0)
+            return 66;
         auto permutationMinimum = std::numeric_limits<double>::infinity();
         auto permutationMaximum = -std::numeric_limits<double>::infinity();
         for (int sample = 0; sample <= 4096; ++sample)
@@ -527,7 +535,7 @@ int main()
         {
             return static_cast<uint8_t> (left) < static_cast<uint8_t> (right);
         }));
-    if (permutationCount != 120)
+    if (permutationCount != 720)
         return 63;
 
     std::cout << "Transfer curves and static RMS normalization checks passed.\n";

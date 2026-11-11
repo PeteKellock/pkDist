@@ -100,7 +100,7 @@ bool sequenceTransitionIsSmooth (bool normalizeCurve)
     }
 
     auto changedOrder = defaultTransferCurveStageOrder;
-    if (! parseTransferCurveStageOrder ("CSPEL", changedOrder))
+    if (! parseTransferCurveStageOrder ("CSPELF", changedOrder))
         return false;
     targets.curve.stageOrder = changedOrder;
     targets.preparedCurve = prepareTransferCurve (targets.curve, 2);

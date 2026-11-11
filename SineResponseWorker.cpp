@@ -100,8 +100,15 @@ SineResponseResult SineResponseWorker::render (const SineResponseRequest& reques
         0.0, request.compansion.attackMilliseconds * 0.001);
     const auto releaseTimeConstant = std::max (
         0.0, request.compansion.releaseMilliseconds * 0.001);
+    const auto filterOrder = std::clamp (
+        request.preparedCurve.parameters.filterSlopeDbPerOctave / 6, 1, 8);
+    const auto filterCutoff = std::clamp (
+        request.preparedCurve.parameters.filterCutoffHz, 5.0, sampleRate * 0.45);
+    const auto filterSettlingTime = 1.0 / (twoPi * filterCutoff
+        * std::sin (std::acos (-1.0) / (2.0 * filterOrder)));
     const auto slowestTimeConstant = std::max ({ dcFilterTimeConstant,
-        attackTimeConstant, releaseTimeConstant, parameterAndGainSmoothingSeconds });
+        attackTimeConstant, releaseTimeConstant, parameterAndGainSmoothingSeconds,
+        filterSettlingTime });
     const auto settlingSamples = settlingTimeConstants * slowestTimeConstant * sampleRate;
     const auto settlingCycles = static_cast<size_t> (
         std::ceil (settlingSamples / static_cast<double> (samplesPerCycle)));

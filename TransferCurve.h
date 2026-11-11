@@ -22,14 +22,15 @@ enum class TransferCurveStage : uint8_t
     exponentialLog,
     polynomial,
     sinusoid,
-    clipping
+    clipping,
+    filterLowPass
 };
 
-using TransferCurveStageOrder = std::array<TransferCurveStage, 5>;
+using TransferCurveStageOrder = std::array<TransferCurveStage, 6>;
 constexpr TransferCurveStageOrder defaultTransferCurveStageOrder {
     TransferCurveStage::linear, TransferCurveStage::exponentialLog,
     TransferCurveStage::polynomial, TransferCurveStage::sinusoid,
-    TransferCurveStage::clipping
+    TransferCurveStage::clipping, TransferCurveStage::filterLowPass
 };
 
 constexpr char transferCurveStageLetter (TransferCurveStage stage) noexcept
@@ -41,6 +42,7 @@ constexpr char transferCurveStageLetter (TransferCurveStage stage) noexcept
         case TransferCurveStage::polynomial: return 'P';
         case TransferCurveStage::sinusoid: return 'S';
         case TransferCurveStage::clipping: return 'C';
+        case TransferCurveStage::filterLowPass: return 'F';
     }
     return '?';
 }
@@ -58,7 +60,7 @@ constexpr bool isValidTransferCurveStageOrder (const TransferCurveStageOrder& or
             return false;
         seen = static_cast<uint8_t> (seen | bit);
     }
-    return seen == 0x1fu;
+    return seen == 0x3fu;
 }
 
 inline bool parseTransferCurveStageOrder (std::string_view text,
@@ -78,6 +80,7 @@ inline bool parseTransferCurveStageOrder (std::string_view text,
             case 'P': stage = TransferCurveStage::polynomial; break;
             case 'S': stage = TransferCurveStage::sinusoid; break;
             case 'C': stage = TransferCurveStage::clipping; break;
+            case 'F': stage = TransferCurveStage::filterLowPass; break;
             default: continue;
         }
         if (count >= parsed.size())
@@ -90,10 +93,51 @@ inline bool parseTransferCurveStageOrder (std::string_view text,
     return true;
 }
 
+inline bool parseLegacyTransferCurveStageOrder (std::string_view text,
+                                                 TransferCurveStageOrder& order) noexcept
+{
+    auto legacy = std::array<TransferCurveStage, 5> {};
+    auto count = size_t { 0 };
+    for (auto character : text)
+    {
+        if (character >= 'a' && character <= 'z')
+            character = static_cast<char> (character - 'a' + 'A');
+        TransferCurveStage stage;
+        switch (character)
+        {
+            case 'L': stage = TransferCurveStage::linear; break;
+            case 'E': stage = TransferCurveStage::exponentialLog; break;
+            case 'P': stage = TransferCurveStage::polynomial; break;
+            case 'S': stage = TransferCurveStage::sinusoid; break;
+            case 'C': stage = TransferCurveStage::clipping; break;
+            default: continue;
+        }
+        if (count >= legacy.size())
+            return false;
+        legacy[count++] = stage;
+    }
+    if (count != legacy.size())
+        return false;
+    auto seen = uint8_t { 0 };
+    for (const auto stage : legacy)
+    {
+        const auto bit = static_cast<uint8_t> (1u << static_cast<uint8_t> (stage));
+        if ((seen & bit) != 0)
+            return false;
+        seen = static_cast<uint8_t> (seen | bit);
+    }
+    if (seen != 0x1fu)
+        return false;
+    for (size_t i = 0; i < legacy.size(); ++i)
+        order[i] = legacy[i];
+    order[5] = TransferCurveStage::filterLowPass;
+    return true;
+}
+
 inline std::string formatTransferCurveStageOrder (const TransferCurveStageOrder& order)
 {
     if (! isValidTransferCurveStageOrder (order))
-        return "LEPSC";
+        return "LEPSCF";
     std::string text;
     text.reserve (order.size());
     for (const auto stage : order)
@@ -101,18 +145,17 @@ inline std::string formatTransferCurveStageOrder (const TransferCurveStageOrder&
     return text;
 }
 
-constexpr uint16_t encodeTransferCurveStageOrder (const TransferCurveStageOrder& order) noexcept
+constexpr uint32_t encodeTransferCurveStageOrder (const TransferCurveStageOrder& order) noexcept
 {
     if (! isValidTransferCurveStageOrder (order))
-        return 0x4688u; // LEPSC, packed as five 3-bit stage indices.
-    auto packed = uint16_t { 0 };
+        return 0x2c688u; // LEPSCF, packed as six 3-bit stage indices.
+    auto packed = uint32_t { 0 };
     for (size_t i = 0; i < order.size(); ++i)
-        packed = static_cast<uint16_t> (packed
-            | (static_cast<uint16_t> (order[i]) << (3 * i)));
+        packed |= static_cast<uint32_t> (order[i]) << (3 * i);
     return packed;
 }
 
-constexpr TransferCurveStageOrder decodeTransferCurveStageOrder (uint16_t packed) noexcept
+constexpr TransferCurveStageOrder decodeTransferCurveStageOrder (uint32_t packed) noexcept
 {
     auto order = TransferCurveStageOrder {};
     for (size_t i = 0; i < order.size(); ++i)
@@ -127,7 +170,7 @@ constexpr std::array<double, 4> rmsReferenceAmplitudes { 0.25, 0.5, 0.75, 1.0 };
 struct TransferCurveParameters
 {
     TransferCurveStageOrder stageOrder = defaultTransferCurveStageOrder;
-    std::array<bool, 5> activeStages { true, true, true, true, true };
+    std::array<bool, 6> activeStages { true, true, true, true, true, false };
     LinearCurveMode linearMode = LinearCurveMode::twoSegment;
     double linearPosition = 0.5;
     double linearDeviation = 0.0;
@@ -149,6 +192,8 @@ struct TransferCurveParameters
     double phaseDegrees = 0.0;
     double clippingAmount = 0.0;
     double threshold = 0.0;
+    double filterCutoffHz = 20000.0;
+    int filterSlopeDbPerOctave = 6;
     bool rmsNormalize = false;
     bool normalizeTC = false;
     bool normalizeEveryStage = false;
@@ -163,7 +208,7 @@ struct CurveAffineNormalization
 struct PreparedTransferCurve
 {
     TransferCurveParameters parameters;
-    std::array<CurveAffineNormalization, 5> stages {};
+    std::array<CurveAffineNormalization, 6> stages {};
     CurveAffineNormalization finalCurve;
     double rmsGain = 1.0;
     uint64_t generation = 0;
@@ -323,6 +368,7 @@ inline double evaluateTransferCurveStage (TransferCurveStage stage, double value
         case TransferCurveStage::polynomial: return evaluatePolynomialStage (value, p);
         case TransferCurveStage::sinusoid: return evaluateSinusoidStage (value, p);
         case TransferCurveStage::clipping: return evaluateClippingStage (value, p);
+        case TransferCurveStage::filterLowPass: return value; // Unity-DC static curve.
     }
     return value;
 }
@@ -339,8 +385,10 @@ inline double evaluateOrderedTransferCurveStages (double input,
         if (! p.activeStages[static_cast<size_t> (stage)])
             continue;
         value = evaluateTransferCurveStage (stage, value, p);
-        if (prepared != nullptr && p.normalizeEveryStage
-            && stage >= TransferCurveStage::polynomial)
+        const auto hasStageNormalizer = stage == TransferCurveStage::polynomial
+                                     || stage == TransferCurveStage::sinusoid
+                                     || stage == TransferCurveStage::clipping;
+        if (prepared != nullptr && p.normalizeEveryStage && hasStageNormalizer)
             value = applyCurveNormalization (value,
                 prepared->stages[static_cast<size_t> (stage)]);
     }
@@ -478,7 +526,10 @@ inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters
         {
             return evaluateTransferCurveStage (stage, prefix (x), p);
         };
-        if (p.normalizeEveryStage && stage >= TransferCurveStage::polynomial)
+        const auto hasStageNormalizer = stage == TransferCurveStage::polynomial
+                                     || stage == TransferCurveStage::sinusoid
+                                     || stage == TransferCurveStage::clipping;
+        if (p.normalizeEveryStage && hasStageNormalizer)
         {
             const auto range = estimateTransferCurveRange (stageOutput, {}, 0, &allFinite);
             prepared.normalizationDiagnostic |= ! allFinite;
@@ -486,10 +537,10 @@ inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters
                 makeCurveAffineNormalization (range.first, range.second);
         }
         const auto previousPrefix = prefix;
-        prefix = [&, stage, previousPrefix] (double x)
+        prefix = [&, stage, previousPrefix, hasStageNormalizer] (double x)
         {
             auto value = evaluateTransferCurveStage (stage, previousPrefix (x), p);
-            if (p.normalizeEveryStage && stage >= TransferCurveStage::polynomial)
+            if (p.normalizeEveryStage && hasStageNormalizer)
                 value = applyCurveNormalization (value, prepared.stages[static_cast<size_t> (stage)]);
             return value;
         };

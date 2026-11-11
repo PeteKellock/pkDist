@@ -1,5 +1,7 @@
 #include "PkDistDspKernel.h"
 
+#include <cstring>
+
 std::array<float, 15> PkDistDspKernel::getCurveValues (const TransferCurveParameters& p)
 {
     return { static_cast<float> (p.a1), static_cast<float> (p.a2),
@@ -10,6 +12,107 @@ std::array<float, 15> PkDistDspKernel::getCurveValues (const TransferCurveParame
              static_cast<float> (p.threshold), static_cast<float> (p.singleCurve),
              static_cast<float> (p.splitCurve), static_cast<float> (p.upperHalfReversal),
              static_cast<float> (p.lowerHalfReversal), static_cast<float> (p.expLogMix) };
+}
+
+void PkDistDspKernel::FilterBank::configure (double cutoff, int slope, double rate) noexcept
+{
+    cutoff = std::clamp (cutoff, 5.0, std::max (5.0, rate * 0.45));
+    slope = std::clamp (slope, 6, 48);
+    slope = ((slope + 3) / 6) * 6;
+    if (std::memcmp (&cutoffHz, &cutoff, sizeof (double)) == 0
+        && slopeDbPerOctave == slope
+        && std::memcmp (&sampleRate, &rate, sizeof (double)) == 0)
+        return;
+
+    cutoffHz = cutoff;
+    slopeDbPerOctave = slope;
+    sampleRate = rate;
+    reset();
+    const auto order = slope / 6;
+    const auto k = std::tan (transferCurvePi * cutoff / rate);
+    auto section = 0;
+    if ((order & 1) != 0)
+    {
+        const auto normalizer = 1.0 / (1.0 + k);
+        coefficients[static_cast<size_t> (section++)] = {
+            static_cast<float> (k * normalizer), static_cast<float> (k * normalizer),
+            0.0f, static_cast<float> ((k - 1.0) * normalizer), 0.0f
+        };
+    }
+
+    const auto biquadCount = order / 2;
+    for (auto index = 0; index < biquadCount; ++index)
+    {
+        const auto theta = transferCurvePi * (2.0 * index + 1.0) / (2.0 * order);
+        const auto q = 1.0 / (2.0 * std::sin (theta));
+        const auto normalizer = 1.0 / (1.0 + k / q + k * k);
+        const auto b0 = k * k * normalizer;
+        coefficients[static_cast<size_t> (section++)] = {
+            static_cast<float> (b0), static_cast<float> (2.0 * b0),
+            static_cast<float> (b0),
+            static_cast<float> (2.0 * (k * k - 1.0) * normalizer),
+            static_cast<float> ((1.0 - k / q + k * k) * normalizer)
+        };
+    }
+    sectionCount = section;
+}
+
+void PkDistDspKernel::FilterBank::reset() noexcept
+{
+    for (auto& states : state1)
+        states.fill (0.0f);
+    for (auto& states : state2)
+        states.fill (0.0f);
+}
+
+float PkDistDspKernel::FilterBank::process (float input, size_t channel) noexcept
+{
+    auto value = input;
+    for (auto section = 0; section < sectionCount; ++section)
+    {
+        const auto& c = coefficients[static_cast<size_t> (section)];
+        const auto output = c.b0 * value + state1[static_cast<size_t> (section)][channel];
+        state1[static_cast<size_t> (section)][channel]
+            = c.b1 * value - c.a1 * output + state2[static_cast<size_t> (section)][channel];
+        state2[static_cast<size_t> (section)][channel] = c.b2 * value - c.a2 * output;
+        value = output;
+    }
+    return value;
+}
+
+float PkDistDspKernel::evaluateChainSample (float input,
+                                           const PreparedTransferCurve& prepared,
+                                           FilterBank& filter, size_t channel,
+                                           bool useSmoothedCurve,
+                                           const TransferCurveParameters* smoothed,
+                                           double sampleRate) noexcept
+{
+    juce::ignoreUnused (sampleRate);
+    const auto& p = prepared.parameters;
+    const auto& curve = useSmoothedCurve && smoothed != nullptr ? *smoothed : p;
+    auto value = static_cast<double> (input);
+    for (const auto stage : p.stageOrder)
+    {
+        const auto active = p.activeStages[static_cast<size_t> (stage)];
+        if (stage == TransferCurveStage::filterLowPass)
+        {
+            const auto filtered = filter.process (static_cast<float> (value), channel);
+            if (active)
+                value = filtered;
+            continue;
+        }
+        if (! active)
+            continue;
+        value = evaluateTransferCurveStage (stage, value, curve);
+        const auto hasStageNormalizer = stage == TransferCurveStage::polynomial
+                                     || stage == TransferCurveStage::sinusoid
+                                     || stage == TransferCurveStage::clipping;
+        if (prepared.parameters.normalizeEveryStage && hasStageNormalizer)
+            value = applyCurveNormalization (value, prepared.stages[static_cast<size_t> (stage)]);
+    }
+    if (p.normalizeTC)
+        value = applyCurveNormalization (value, prepared.finalCurve);
+    return std::isfinite (value) ? static_cast<float> (value) : input;
 }
 
 void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maximumChannels,
@@ -54,6 +157,14 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
     fixedLatencySamples = juce::roundToInt (oversampler.getLatencyInSamples());
     oversampledWetBuffer.setSize (2, preparedBlockSize, false, false, true);
 
+    activeFilterBank = 0;
+    for (auto& bank : normalFilterBanks)
+        bank.configure (initialTargets.curve.filterCutoffHz,
+                        initialTargets.curve.filterSlopeDbPerOctave, sampleRate);
+    for (auto& bank : oversampledFilterBanks)
+        bank.configure (std::min (initialTargets.curve.filterCutoffHz, sampleRate * 0.45),
+                        initialTargets.curve.filterSlopeDbPerOctave, sampleRate * 4.0);
+
     const juce::dsp::ProcessSpec delaySpec {
         sampleRate, static_cast<uint32_t> (preparedBlockSize), 1u
     };
@@ -88,6 +199,28 @@ void PkDistDspKernel::beginPreparedTransition (const PreparedTransferCurve& snap
     transitionFromCurve = currentPreparedCurve;
     transitionToCurve = snapshot;
     transitioningCurve = true;
+    const auto nextBank = 1u - activeFilterBank;
+    const auto sameFilterPath = transitionFromCurve.parameters.stageOrder
+            == transitionToCurve.parameters.stageOrder
+        && std::memcmp (&transitionFromCurve.parameters.filterCutoffHz,
+                        &transitionToCurve.parameters.filterCutoffHz, sizeof (double)) == 0
+        && transitionFromCurve.parameters.filterSlopeDbPerOctave
+            == transitionToCurve.parameters.filterSlopeDbPerOctave;
+    if (sameFilterPath)
+    {
+        normalFilterBanks[nextBank] = normalFilterBanks[activeFilterBank];
+        oversampledFilterBanks[nextBank] = oversampledFilterBanks[activeFilterBank];
+    }
+    else
+    {
+        normalFilterBanks[nextBank].configure (snapshot.parameters.filterCutoffHz,
+            snapshot.parameters.filterSlopeDbPerOctave, processingSampleRate);
+        oversampledFilterBanks[nextBank].configure (
+            std::min (snapshot.parameters.filterCutoffHz, processingSampleRate * 0.45),
+            snapshot.parameters.filterSlopeDbPerOctave, processingSampleRate * 4.0);
+        normalFilterBanks[nextBank].reset();
+        oversampledFilterBanks[nextBank].reset();
+    }
     curveTransitionMix.setCurrentAndTargetValue (0.0f);
     curveTransitionMix.setTargetValue (1.0f);
     oversampledCurveTransitionMix.setCurrentAndTargetValue (0.0f);
@@ -111,6 +244,11 @@ void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapsho
                            != currentPreparedCurve.parameters.stageOrder;
     const auto activeStagesChanged = snapshot.parameters.activeStages
                                   != currentPreparedCurve.parameters.activeStages;
+    const auto filterSettingsChanged = orderChanged || activeStagesChanged
+        || std::memcmp (&snapshot.parameters.filterCutoffHz,
+                        &currentPreparedCurve.parameters.filterCutoffHz, sizeof (double)) != 0
+        || snapshot.parameters.filterSlopeDbPerOctave
+            != currentPreparedCurve.parameters.filterSlopeDbPerOctave;
     if (transitioningCurve)
     {
         if (snapshot.generation != transitionToCurve.generation)
@@ -124,8 +262,7 @@ void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapsho
     if (snapshot.generation == currentPreparedCurve.generation)
         return;
 
-    if (! fromUsesNormalization && ! toUsesNormalization && ! orderChanged
-        && ! activeStagesChanged)
+    if (! fromUsesNormalization && ! toUsesNormalization && ! filterSettingsChanged)
     {
         currentPreparedCurve = snapshot;
         return;
@@ -240,22 +377,19 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                     auto* samples = highRateBlock.getChannelPointer (channel);
                     if (transitioning)
                     {
-                        const auto oldWet = evaluatePreparedTransferCurve (
-                            samples[sample], transitionFromCurve);
-                        const auto newWet = evaluatePreparedTransferCurve (
-                            samples[sample], transitionToCurve);
+                        const auto oldWet = evaluateChainSample (samples[sample],
+                            transitionFromCurve, oversampledFilterBanks[activeFilterBank],
+                            channel, false, nullptr, processingSampleRate * 4.0);
+                        const auto newWet = evaluateChainSample (samples[sample],
+                            transitionToCurve, oversampledFilterBanks[1u - activeFilterBank],
+                            channel, false, nullptr, processingSampleRate * 4.0);
                         samples[sample] = static_cast<float> (oldWet + curveMix * (newWet - oldWet));
-                    }
-                    else if (currentPreparedCurve.parameters.normalizeTC
-                             || currentPreparedCurve.parameters.normalizeEveryStage)
-                    {
-                        samples[sample] = static_cast<float> (
-                            evaluatePreparedTransferCurve (samples[sample], currentPreparedCurve));
                     }
                     else
                     {
-                        samples[sample] = static_cast<float> (
-                            evaluateTransferCurve (samples[sample], highRateParameters));
+                        samples[sample] = evaluateChainSample (samples[sample],
+                            currentPreparedCurve, oversampledFilterBanks[activeFilterBank],
+                            channel, true, &highRateParameters, processingSampleRate * 4.0);
                     }
                 }
             }
@@ -318,17 +452,17 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 const auto normalWet = transitioning
                     ? [&]
                       {
-                          const auto oldWet = evaluatePreparedTransferCurve (
-                              companded, transitionFromCurve);
-                          const auto newWet = evaluatePreparedTransferCurve (
-                              companded, transitionToCurve);
+                    const auto oldWet = evaluateChainSample (companded,
+                        transitionFromCurve, normalFilterBanks[activeFilterBank],
+                        channelIndex, false, nullptr, processingSampleRate);
+                    const auto newWet = evaluateChainSample (companded,
+                        transitionToCurve, normalFilterBanks[1u - activeFilterBank],
+                        channelIndex, false, nullptr, processingSampleRate);
                           return static_cast<float> (oldWet + curveMix * (newWet - oldWet));
                       }()
-                    : ((currentPreparedCurve.parameters.normalizeTC
-                        || currentPreparedCurve.parameters.normalizeEveryStage)
-                        ? static_cast<float> (evaluatePreparedTransferCurve (
-                              companded, currentPreparedCurve))
-                        : static_cast<float> (evaluateTransferCurve (companded, current)));
+                : evaluateChainSample (companded, currentPreparedCurve,
+                      normalFilterBanks[activeFilterBank], channelIndex,
+                      true, &current, processingSampleRate);
                 auto& dryAlignment = alignmentDelays[channelIndex * 2];
                 auto& wetAlignment = alignmentDelays[channelIndex * 2 + 1];
                 dryAlignment.pushSample (0, dry);
@@ -355,6 +489,7 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
 
             if (transitioningCurve && curveTransitionMix.getCurrentValue() >= 1.0f)
             {
+                activeFilterBank = 1u - activeFilterBank;
                 currentPreparedCurve = transitionToCurve;
                 transitioningCurve = false;
                 if (hasPendingPreparedCurve)
@@ -383,7 +518,11 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
 
     if (! targets.oversamplingEnabled && oversamplingMix.getCurrentValue() <= 0.0f
         && oversamplingActive)
+    {
         oversampler.reset();
+        for (auto& bank : oversampledFilterBanks)
+            bank.reset();
+    }
 }
 
 double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
@@ -399,8 +538,13 @@ double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
         compansionMinimumTimeMilliseconds, compansionMaximumTimeMilliseconds) * 0.001;
     const auto releaseSeconds = std::clamp (compansion.releaseMilliseconds,
         compansionMinimumTimeMilliseconds, compansionMaximumTimeMilliseconds) * 0.001;
+    const auto filterOrder = std::clamp (preparedCurve.parameters.filterSlopeDbPerOctave / 6, 1, 8);
+    const auto filterCutoff = std::clamp (preparedCurve.parameters.filterCutoffHz,
+        5.0, safeSampleRate * 0.45);
+    const auto filterTimeConstant = 1.0 / (2.0 * transferCurvePi * filterCutoff
+        * std::sin (transferCurvePi / (2.0 * filterOrder)));
     const auto settlingSeconds = 20.0 * std::max ({ 0.02, attackSeconds, releaseSeconds,
-        1.0 / (2.0 * transferCurvePi * 5.0) });
+        1.0 / (2.0 * transferCurvePi * 5.0), filterTimeConstant });
     const auto warmupBlocks = static_cast<uint64_t> (
         std::ceil (settlingSeconds * safeSampleRate / blockSize));
 

@@ -166,7 +166,7 @@ int main()
 
     linearSnapshot = processor.getTransferCurveParameters();
     auto persistedOrder = defaultTransferCurveStageOrder;
-    if (! parseTransferCurveStageOrder ("CSPEL", persistedOrder)
+    if (! parseTransferCurveStageOrder ("CSPELF", persistedOrder)
         || ! processor.setTransferCurveStageOrder (persistedOrder)
         || ! processor.setActiveStage (static_cast<size_t> (TransferCurveStage::sinusoid), false))
         return 80;
@@ -193,6 +193,7 @@ int main()
     PkDistAudioProcessor oldStateTarget;
     PkDistAudioProcessor oldStateSource;
     auto oldTree = oldStateSource.parameters.copyState();
+    oldTree.setProperty ("transferCurveSequence", "ECPSL", nullptr);
     std::unique_ptr<juce::XmlElement> oldXml (oldTree.createXml());
     if (oldXml == nullptr)
         return 82;
@@ -202,8 +203,12 @@ int main()
     oldStateTarget.setActiveStage (static_cast<size_t> (TransferCurveStage::linear), false);
     oldStateTarget.setStateInformation (oldBinary.getData(),
                                         static_cast<int> (oldBinary.getSize()));
-    if (oldStateTarget.getTransferCurveStageOrder() != defaultTransferCurveStageOrder
-        || oldStateTarget.getActiveStages() != std::array<bool, 5> { true, true, true, true, true })
+    auto expectedLegacyOrder = defaultTransferCurveStageOrder;
+    if (! parseLegacyTransferCurveStageOrder ("ECPSL", expectedLegacyOrder)
+        || oldStateTarget.getTransferCurveStageOrder() != expectedLegacyOrder
+        || oldStateTarget.getActiveStages() != std::array<bool, 6> { true, true, true, true, true, false }
+        || std::abs (oldStateTarget.getTransferCurveParameters().filterCutoffHz - 20000.0) > 1.0e-3
+        || oldStateTarget.getTransferCurveParameters().filterSlopeDbPerOctave != 6)
         return 83;
 
     processor.parameters.getParameter ("rmsNormalize")->setValueNotifyingHost (1.0f);
@@ -369,28 +374,70 @@ int main()
         return nullptr;
     };
     {
-        constexpr std::array<const char*, 4> stageSectionNames
-            { "Linear", "Exponential/Log", "Polynomial", "Sinusoid" };
-        constexpr std::array<int, 4> expectedX { 12, 288, 587, 835 };
-        constexpr std::array<int, 4> expectedWidths { 266, 289, 238, 257 };
+        constexpr std::array<const char*, 6> stageSectionNames
+            { "Linear", "Exponential/Log", "Polynomial", "Sinusoid",
+              "Clipping", "Filter (Low Pass)" };
+        std::array<juce::GroupComponent*, 6> stageGroups {};
         for (size_t i = 0; i < stageSectionNames.size(); ++i)
         {
-            const auto* group = findGroup (stageSectionNames[i]);
-            if (group == nullptr || group->getX() != expectedX[i]
-                || group->getWidth() != expectedWidths[i])
+            stageGroups[i] = findGroup (stageSectionNames[i]);
+            if (stageGroups[i] == nullptr)
             {
-                std::cerr << "Unexpected default stage bounds for " << stageSectionNames[i]
-                          << ": x=" << (group != nullptr ? group->getX() : -1)
-                          << ", width=" << (group != nullptr ? group->getWidth() : -1) << '\n';
+                std::cerr << "Missing stage section " << stageSectionNames[i] << '\n';
                 return 99;
             }
         }
+        if (editor->getWidth() < 1282 || stageGroups[0]->getX() != 12
+            || stageGroups[0]->getX() >= stageGroups[1]->getX()
+            || stageGroups[1]->getX() >= stageGroups[2]->getX()
+            || stageGroups[2]->getX() >= stageGroups[3]->getX()
+            || stageGroups[3]->getX() >= stageGroups[4]->getX()
+            || stageGroups[4]->getX() != stageGroups[5]->getX()
+            || stageGroups[4]->getY() >= stageGroups[5]->getY()
+            || stageGroups[4]->getWidth() != stageGroups[5]->getWidth())
+            return 99;
         const auto* defaultTrack = findSlider ("linearPosition");
-        if (defaultTrack == nullptr || defaultTrack->getWidth() != 141)
+        if (defaultTrack == nullptr || defaultTrack->getWidth() < 128
+            || defaultTrack->getWidth() - 10.2 < 117.72)
         {
             std::cerr << "Unexpected default stage track width: "
                       << (defaultTrack != nullptr ? defaultTrack->getWidth() : -1) << '\n';
             return 100;
+        }
+        constexpr std::array<const char*, 6> ordinaryTrackIDs
+            { "linearPosition", "singleCurve", "a1", "depth", "clipAmount", "filterCutoffHz" };
+        for (const auto* id : ordinaryTrackIDs)
+        {
+            const auto* slider = findSlider (id);
+            const auto* value = findEditableValue (id);
+            if (slider == nullptr || value == nullptr
+                || slider->getWidth() != defaultTrack->getWidth()
+                || value->getX() != slider->getX() + slider->getWidth() + 1)
+                return 101;
+        }
+        for (const auto* id : { "filterCutoffHz", "filterSlope" })
+        {
+            const auto* value = findEditableValue (id);
+            if (value == nullptr
+                || value->getWidth() < 50
+                || value->getJustificationType() != juce::Justification::centredLeft)
+                return 103;
+        }
+        const auto* cutoffSlider = findSlider ("filterCutoffHz");
+        if (cutoffSlider == nullptr
+            || std::abs (cutoffSlider->getNormalisableRange().convertFrom0to1 (1.0 / 3.0)
+                         - 200.0) > 0.2
+            || std::abs (cutoffSlider->getNormalisableRange().convertFrom0to1 (2.0 / 3.0)
+                         - 2000.0) > 2.0)
+            return 104;
+        const auto* normalExpSlider = findSlider ("singleCurve");
+        for (const auto* id : { "upperHalfReversal", "lowerHalfReversal" })
+        {
+            const auto* reversal = findSlider (id);
+            if (reversal == nullptr || normalExpSlider == nullptr
+                || reversal->getWidth() >= normalExpSlider->getWidth()
+                || reversal->getRight() != normalExpSlider->getRight())
+                return 102;
         }
     }
     const auto findNamedButton = [&editor] (const juce::String& name) -> juce::TextButton*
@@ -728,7 +775,7 @@ int main()
     auto* resetOrderButton = findNamedButton ("resetSequence");
     auto* randOrderButton = findNamedButton ("randomizeSequence");
     auto testOrder = defaultTransferCurveStageOrder;
-    parseTransferCurveStageOrder ("CSPEL", testOrder);
+    parseTransferCurveStageOrder ("CSPELF", testOrder);
     const auto activeBeforeOrderButtons = uiProcessor.getActiveStages();
     const auto depthBeforeOrderButtons = uiProcessor.parameters.getRawParameterValue (
         "depth")->load();

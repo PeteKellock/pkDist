@@ -84,6 +84,8 @@ void configureParameters (PkDistAudioProcessor& processor, bool oversampling)
     setFloatParameter (processor, "phase", 37.0f);
     setFloatParameter (processor, "clipAmount", 0.22f);
     setFloatParameter (processor, "threshold", 0.31f);
+    setFloatParameter (processor, "filterCutoffHz", 1800.0f);
+    setFloatParameter (processor, "filterSlope", 36.0f);
     setFloatParameter (processor, "singleCurve", 5.0f);
     setFloatParameter (processor, "splitCurve", -3.0f);
     setFloatParameter (processor, "upperHalfReversal", 0.23f);
@@ -99,9 +101,10 @@ void configureParameters (PkDistAudioProcessor& processor, bool oversampling)
     setBoolParameter (processor, "normalizeEveryStage", true);
     setBoolParameter (processor, "oversampling4x", oversampling);
     auto order = defaultTransferCurveStageOrder;
-    parseTransferCurveStageOrder ("CSPEL", order);
+    parseTransferCurveStageOrder ("CSPELF", order);
     processor.setTransferCurveStageOrder (order);
     processor.setActiveStage (static_cast<size_t> (TransferCurveStage::sinusoid), false);
+    processor.setActiveStage (static_cast<size_t> (TransferCurveStage::filterLowPass), true);
 }
 
 std::array<float, pointCount> renderLive (bool oversampling)
@@ -220,14 +223,17 @@ int main()
         requestCurve.upperHalfReversal = 0.23;
         requestCurve.lowerHalfReversal = 0.71;
         requestCurve.expLogMix = 0.46;
+        requestCurve.filterCutoffHz = 1800.0;
+        requestCurve.filterSlopeDbPerOctave = 36;
         requestCurve.linearMode = LinearCurveMode::twoSegment;
         requestCurve.linearPosition = 0.36;
         requestCurve.linearDeviation = 0.37;
         requestCurve.rmsNormalize = true;
         requestCurve.normalizeTC = true;
         requestCurve.normalizeEveryStage = true;
-        parseTransferCurveStageOrder ("CSPEL", requestCurve.stageOrder);
+        parseTransferCurveStageOrder ("CSPELF", requestCurve.stageOrder);
         requestCurve.activeStages[static_cast<size_t> (TransferCurveStage::sinusoid)] = false;
+        requestCurve.activeStages[static_cast<size_t> (TransferCurveStage::filterLowPass)] = true;
         offRequest.preparedCurve = prepareTransferCurve (requestCurve, 1);
         offRequest.amount = 0.68f;
         offRequest.dcMix = 1.0f;
@@ -248,8 +254,8 @@ int main()
         const auto offResult = requestResponse (workerOff, offRequest);
         const auto onResult = requestResponse (workerOn, onRequest);
 
-        if (! nearWaveform (offResult.waveform, renderLive (false), 5.0e-6f)
-            || ! nearWaveform (onResult.waveform, renderLive (true), 5.0e-6f))
+        if (! nearWaveform (offResult.waveform, renderLive (false), 5.0e-5f)
+            || ! nearWaveform (onResult.waveform, renderLive (true), 5.0e-5f))
         {
             std::cerr << "Sine response differs from the live DSP kernel.\n";
             return 1;

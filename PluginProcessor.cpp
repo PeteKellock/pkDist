@@ -7,13 +7,13 @@
 
 namespace
 {
-constexpr std::array<const char*, 15> curveParameterIDs
+constexpr std::array<const char*, 17> curveParameterIDs
     { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount",
       "threshold", "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal",
-      "expLogMix" };
+      "expLogMix", "filterCutoffHz", "filterSlope" };
 constexpr std::array<const char*, 4> linearParameterIDs
     { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
-constexpr size_t preparedMailboxSize = 55;
+constexpr size_t preparedMailboxSize = 61;
 
 bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -33,6 +33,8 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
         && sameFloat (a.upperHalfReversal, b.upperHalfReversal)
         && sameFloat (a.lowerHalfReversal, b.lowerHalfReversal)
         && sameFloat (a.expLogMix, b.expLogMix)
+        && sameFloat (a.filterCutoffHz, b.filterCutoffHz)
+        && a.filterSlopeDbPerOctave == b.filterSlopeDbPerOctave
         && a.linearMode == b.linearMode
         && sameFloat (a.linearPosition, b.linearPosition)
         && sameFloat (a.linearDeviation, b.linearDeviation)
@@ -46,9 +48,9 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
         && a.activeStages == b.activeStages;
 }
 
-std::array<float, 26> getCurveValues (const TransferCurveParameters& p)
+std::array<float, 28> getCurveValues (const TransferCurveParameters& p)
 {
-    std::array<float, 26> values { static_cast<float> (p.a1), static_cast<float> (p.a2),
+    std::array<float, 28> values { static_cast<float> (p.a1), static_cast<float> (p.a2),
              static_cast<float> (p.a3),
              static_cast<float> (p.a4), static_cast<float> (p.a5),
              static_cast<float> (p.depth), static_cast<float> (p.frequency),
@@ -58,6 +60,8 @@ std::array<float, 26> getCurveValues (const TransferCurveParameters& p)
              static_cast<float> (p.lowerHalfReversal), static_cast<float> (p.expLogMix),
              static_cast<float> (p.linearPosition), static_cast<float> (p.linearDeviation),
              static_cast<float> (p.linearSegments), static_cast<float> (p.linearMaxDeviation) };
+    values[26] = static_cast<float> (p.filterCutoffHz);
+    values[27] = static_cast<float> (p.filterSlopeDbPerOctave);
     for (size_t i = 0; i < p.linearRandomFractions.size(); ++i)
         values[19 + i] = static_cast<float> (p.linearRandomFractions[i]);
     return values;
@@ -197,6 +201,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     addFloat ("linearSegments", "# of Segments", 3.0f, 8.0f, 1.0f, 3.0f);
     addFloat ("linearMaxDeviation", "Max Deviation", 0.0f, 1.0f, 0.001f, 0.0f);
     addFloat ("levelIndependence", "Level Independence", 0.0f, 1.0f, 0.0f, 0.0f);
+    const auto filterCutoffRange = juce::NormalisableRange<float> (
+        20.0f, 20000.0f,
+        [] (float start, float end, float proportion)
+        {
+            return start * std::pow (end / start, proportion);
+        },
+        [] (float start, float end, float value)
+        {
+            return std::log (juce::jlimit (start, end, value) / start)
+                 / std::log (end / start);
+        });
+    layout.add (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "filterCutoffHz", 1 }, "Filter Cutoff", filterCutoffRange,
+        20000.0f));
+    addFloat ("filterSlope", "Filter Slope", 6.0f, 48.0f, 6.0f, 6.0f);
+    addFloat ("sinusoidFreqMod", "Sinusoid Frequency Modulation", 0.0f, 1.0f, 0.01f, 0.0f);
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "compansionAttackMs", 1 }, "Compansion Attack", attackRange, 5.0f));
     layout.add (std::make_unique<juce::AudioParameterFloat> (
@@ -320,6 +340,9 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
     p.upperHalfReversal = curveParameters[12]->load (std::memory_order_relaxed);
     p.lowerHalfReversal = curveParameters[13]->load (std::memory_order_relaxed);
     p.expLogMix = curveParameters[14]->load (std::memory_order_relaxed);
+    p.filterCutoffHz = curveParameters[15]->load (std::memory_order_relaxed);
+    p.filterSlopeDbPerOctave = juce::roundToInt (
+        curveParameters[16]->load (std::memory_order_relaxed));
     p.linearMode = linearRandomMode.load (std::memory_order_acquire)
         ? LinearCurveMode::random : LinearCurveMode::twoSegment;
     p.linearPosition = linearParameters[0]->load (std::memory_order_relaxed);
@@ -340,8 +363,7 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
 
 TransferCurveStageOrder PkDistAudioProcessor::getTransferCurveStageOrder() const noexcept
 {
-    return decodeTransferCurveStageOrder (static_cast<uint16_t> (
-        stageOrderPacked.load (std::memory_order_acquire)));
+    return decodeTransferCurveStageOrder (stageOrderPacked.load (std::memory_order_acquire));
 }
 
 bool PkDistAudioProcessor::setTransferCurveStageOrder (
@@ -353,10 +375,10 @@ bool PkDistAudioProcessor::setTransferCurveStageOrder (
     return true;
 }
 
-std::array<bool, 5> PkDistAudioProcessor::getActiveStages() const noexcept
+std::array<bool, 6> PkDistAudioProcessor::getActiveStages() const noexcept
 {
     const auto mask = activeStagesMask.load (std::memory_order_acquire);
-    auto active = std::array<bool, 5> {};
+    auto active = std::array<bool, 6> {};
     for (size_t i = 0; i < active.size(); ++i)
         active[i] = (mask & (1u << i)) != 0;
     return active;
@@ -364,7 +386,7 @@ std::array<bool, 5> PkDistAudioProcessor::getActiveStages() const noexcept
 
 bool PkDistAudioProcessor::setActiveStage (size_t stageIndex, bool active) noexcept
 {
-    if (stageIndex >= 5)
+    if (stageIndex >= 6)
         return false;
     const auto bit = static_cast<uint32_t> (1u << stageIndex);
     auto previous = activeStagesMask.load (std::memory_order_relaxed);
@@ -542,11 +564,13 @@ void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurvePara
     const auto values = getCurveValues (p);
     for (size_t i = 0; i < values.size(); ++i)
         normalizationMailbox[i].store (values[i], std::memory_order_seq_cst);
+    constexpr auto orderOffset = size_t { 28 };
+    constexpr auto activeOffset = orderOffset + 6;
     for (size_t i = 0; i < p.stageOrder.size(); ++i)
-        normalizationMailbox[26 + i].store (static_cast<float> (p.stageOrder[i]),
+        normalizationMailbox[orderOffset + i].store (static_cast<float> (p.stageOrder[i]),
                                             std::memory_order_seq_cst);
     for (size_t i = 0; i < p.activeStages.size(); ++i)
-        normalizationMailbox[31 + i].store (p.activeStages[i] ? 1.0f : 0.0f,
+        normalizationMailbox[activeOffset + i].store (p.activeStages[i] ? 1.0f : 0.0f,
                                             std::memory_order_seq_cst);
     normalizationMailboxRmsEnabled.store (p.rmsNormalize, std::memory_order_seq_cst);
     normalizationMailboxLinearRandomMode.store (
@@ -565,7 +589,7 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     if (before == 0 || (before & 1u) != 0)
         return false;
 
-    std::array<float, 36> values {};
+    std::array<float, 40> values {};
     for (size_t i = 0; i < values.size(); ++i)
         values[i] = normalizationMailbox[i].load (std::memory_order_seq_cst);
     const auto rmsEnabled = normalizationMailboxRmsEnabled.load (std::memory_order_seq_cst);
@@ -598,17 +622,21 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     p.linearMaxDeviation = values[18];
     for (size_t i = 0; i < p.linearRandomFractions.size(); ++i)
         p.linearRandomFractions[i] = values[19 + i];
+    p.filterCutoffHz = values[26];
+    p.filterSlopeDbPerOctave = juce::roundToInt (values[27]);
     p.linearMode = randomMode ? LinearCurveMode::random : LinearCurveMode::twoSegment;
     p.rmsNormalize = rmsEnabled;
     p.normalizeTC = normalizeTC;
     p.normalizeEveryStage = normalizeEveryStage;
+    constexpr auto orderOffset = size_t { 28 };
+    constexpr auto activeOffset = orderOffset + 6;
     for (size_t i = 0; i < p.stageOrder.size(); ++i)
         p.stageOrder[i] = static_cast<TransferCurveStage> (
-            juce::roundToInt (values[26 + i]));
+            juce::roundToInt (values[orderOffset + i]));
     if (! isValidTransferCurveStageOrder (p.stageOrder))
         p.stageOrder = defaultTransferCurveStageOrder;
     for (size_t i = 0; i < p.activeStages.size(); ++i)
-        p.activeStages[i] = values[31 + i] >= 0.5f;
+        p.activeStages[i] = values[activeOffset + i] >= 0.5f;
     sequence = after;
     return true;
 }
@@ -680,7 +708,9 @@ bool PkDistAudioProcessor::readPreparedSnapshot (PreparedTransferCurve& snapshot
         p.linearMaxDeviation = unpackDouble (values[18]);
         for (size_t i = 0; i < p.linearRandomFractions.size(); ++i)
             p.linearRandomFractions[i] = unpackDouble (values[19 + i]);
-        auto index = size_t { 26 };
+        p.filterCutoffHz = unpackDouble (values[26]);
+        p.filterSlopeDbPerOctave = juce::roundToInt (unpackDouble (values[27]));
+        auto index = size_t { 28 };
         for (auto& stage : snapshot.stages)
         {
             stage.scale = unpackDouble (values[index++]);
@@ -882,6 +912,7 @@ void PkDistAudioProcessor::getStateInformation (juce::MemoryBlock& destination)
         return snapshot;
     }();
     state.setProperty ("linearStateVersion", 1, nullptr);
+    state.setProperty ("transferCurveStateVersion", 2, nullptr);
     state.setProperty ("transferCurveSequence",
                        juce::String (formatTransferCurveStageOrder (getTransferCurveStageOrder())), nullptr);
     const auto activeStages = getActiveStages();
@@ -906,11 +937,15 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
             restoredState.getProperty ("linearRandomMode", false));
         auto restoredOrder = defaultTransferCurveStageOrder;
         const auto orderText = restoredState.getProperty ("transferCurveSequence").toString().toStdString();
-        parseTransferCurveStageOrder (orderText, restoredOrder);
-        std::array<bool, 5> restoredActiveStages { true, true, true, true, true };
+        const auto hasSixStageOrder = parseTransferCurveStageOrder (orderText, restoredOrder);
+        const auto isLegacyOrder = ! hasSixStageOrder
+            && parseLegacyTransferCurveStageOrder (orderText, restoredOrder);
+        std::array<bool, 6> restoredActiveStages { true, true, true, true, true, true };
         for (size_t i = 0; i < restoredActiveStages.size(); ++i)
             restoredActiveStages[i] = static_cast<bool> (restoredState.getProperty (
                 "activeStage" + juce::String (static_cast<int> (i)), true));
+        if (isLegacyOrder || ! hasSixStageOrder)
+            restoredActiveStages[static_cast<size_t> (TransferCurveStage::filterLowPass)] = false;
         std::array<float, 7> restoredFractions {};
         for (size_t i = 0; i < restoredFractions.size(); ++i)
             restoredFractions[i] = static_cast<float> (restoredState.getProperty (
@@ -920,6 +955,18 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         const auto request = randomRequestSequence.fetch_add (1, std::memory_order_acq_rel) + 1;
         randomRequestHandledSequence.store (request, std::memory_order_release);
         parameters.replaceState (restoredState);
+        if (isLegacyOrder || ! hasSixStageOrder)
+        {
+            for (const auto& defaultValue : std::array<std::pair<const char*, float>, 3> {
+                     std::pair { "filterCutoffHz", 20000.0f },
+                     std::pair { "filterSlope", 6.0f },
+                     std::pair { "sinusoidFreqMod", 0.0f } })
+            {
+                if (auto* parameter = parameters.getParameter (defaultValue.first))
+                    parameter->setValueNotifyingHost (
+                        parameter->convertTo0to1 (defaultValue.second));
+            }
+        }
         setTransferCurveStageOrder (restoredOrder);
         for (size_t i = 0; i < restoredActiveStages.size(); ++i)
             setActiveStage (i, restoredActiveStages[i]);

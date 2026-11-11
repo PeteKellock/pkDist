@@ -35,7 +35,29 @@ public:
     }
 
 private:
+    struct BiquadCoefficients
+    {
+        float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+    };
+    struct FilterBank
+    {
+        std::array<BiquadCoefficients, 4> coefficients {};
+        std::array<std::array<float, 2>, 4> state1 {};
+        std::array<std::array<float, 2>, 4> state2 {};
+        int sectionCount = 0;
+        double cutoffHz = 0.0;
+        int slopeDbPerOctave = 0;
+        double sampleRate = 0.0;
+        void configure (double cutoff, int slope, double rate) noexcept;
+        void reset() noexcept;
+        float process (float input, size_t channel) noexcept;
+    };
+
     static std::array<float, 15> getCurveValues (const TransferCurveParameters& parameters);
+    static float evaluateChainSample (float input, const PreparedTransferCurve& prepared,
+                                      FilterBank& filter, size_t channel,
+                                      bool useSmoothedCurve, const TransferCurveParameters* smoothed,
+                                      double sampleRate) noexcept;
     void updatePreparedTarget (const PreparedTransferCurve& snapshot) noexcept;
     void beginPreparedTransition (const PreparedTransferCurve& snapshot) noexcept;
 
@@ -71,6 +93,9 @@ private:
     int fixedLatencySamples = 0;
     int preparedBlockSize = 1;
     int preparedChannels = 2;
+    std::array<FilterBank, 2> normalFilterBanks;
+    std::array<FilterBank, 2> oversampledFilterBanks;
+    size_t activeFilterBank = 0;
 };
 
 // Deterministic off-thread reference render used by static RMS compensation.

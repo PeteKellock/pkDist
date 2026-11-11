@@ -51,7 +51,7 @@ public:
     TransferCurveParameters getTransferCurveParameters() const;
     TransferCurveStageOrder getTransferCurveStageOrder() const noexcept;
     bool setTransferCurveStageOrder (const TransferCurveStageOrder& order) noexcept;
-    std::array<bool, 5> getActiveStages() const noexcept;
+    std::array<bool, 6> getActiveStages() const noexcept;
     bool setActiveStage (size_t stageIndex, bool active) noexcept;
     PreparedTransferCurve getPreparedTransferCurve() const noexcept;
     void setLinearCurveMode (LinearCurveMode mode) noexcept;
@@ -83,7 +83,7 @@ private:
     bool readRandomFractions (std::array<float, 7>& fractions) const noexcept;
 
     std::atomic<float>* amountParameter = nullptr;
-    std::array<std::atomic<float>*, 15> curveParameters {};
+    std::array<std::atomic<float>*, 17> curveParameters {};
     std::array<std::atomic<float>*, 4> linearParameters {};
     std::atomic<float>* rmsNormalizeParameter = nullptr;
     std::atomic<float>* removeDcParameter = nullptr;
@@ -94,15 +94,15 @@ private:
     std::atomic<float>* compansionAttackParameter = nullptr;
     std::atomic<float>* compansionReleaseParameter = nullptr;
 
-    std::array<std::atomic<float>, 36> normalizationMailbox {};
+    std::array<std::atomic<float>, 40> normalizationMailbox {};
     std::atomic<bool> normalizationMailboxRmsEnabled { false };
     std::atomic<bool> normalizationMailboxLinearRandomMode { false };
     std::atomic<bool> normalizationMailboxTCEnabled { false };
     std::atomic<bool> normalizationMailboxEveryStageEnabled { false };
     std::atomic<uint64_t> mailboxSequence { 0 };
-    std::atomic<uint32_t> stageOrderPacked { 0x4688u };
+    std::atomic<uint32_t> stageOrderPacked { 0x2c688u };
     std::atomic<uint32_t> activeStagesMask { 0x1fu };
-    std::array<std::atomic<uint64_t>, 55> preparedMailbox {};
+    std::array<std::atomic<uint64_t>, 61> preparedMailbox {};
     std::atomic<uint64_t> preparedMailboxSequence { 0 };
     std::atomic<float> computedNormalizationGain { 1.0f };
     std::atomic<uint64_t> computedNormalizationSequence { 0 };

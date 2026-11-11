@@ -186,15 +186,15 @@ private:
     PkDistAudioProcessor& pluginProcessor;
     PkDistLookAndFeel lookAndFeel;
     TransferCurveDisplay graphDisplay;
-    std::array<juce::GroupComponent, 5> groups;
+    std::array<juce::GroupComponent, 6> groups;
     juce::Rectangle<int> amountPanelBounds;
     juce::Rectangle<int> optionsPanelBounds;
     juce::Slider amountSlider;
     juce::Label amountLabel;
     EditableValueLabel amountValueLabel;
-    std::array<juce::Slider, 15> sliders;
-    std::array<juce::Label, 15> parameterLabels;
-    std::array<EditableValueLabel, 15> valueLabels;
+    std::array<juce::Slider, 18> sliders;
+    std::array<juce::Label, 18> parameterLabels;
+    std::array<EditableValueLabel, 18> valueLabels;
     std::array<juce::Slider, 4> linearSliders;
     std::array<juce::Label, 4> linearLabels;
     std::array<EditableValueLabel, 4> linearValueLabels;
@@ -212,17 +212,17 @@ private:
     juce::ToggleButton normalizeTCToggle;
     juce::ToggleButton normalizeEveryStageToggle;
     juce::Label dspLoadLabel;
-    std::array<juce::TextButton, 5> sectionRandomizeButtons {
+    std::array<juce::TextButton, 6> sectionRandomizeButtons {
         juce::TextButton { "Rand" }, juce::TextButton { "Rand" },
         juce::TextButton { "Rand" }, juce::TextButton { "Rand" },
-        juce::TextButton { "Rand" }
+        juce::TextButton { "Rand" }, juce::TextButton { "Rand" }
     };
-    std::array<juce::TextButton, 5> sectionResetButtons {
+    std::array<juce::TextButton, 6> sectionResetButtons {
         juce::TextButton { "Reset" }, juce::TextButton { "Reset" },
         juce::TextButton { "Reset" }, juce::TextButton { "Reset" },
-        juce::TextButton { "Reset" }
+        juce::TextButton { "Reset" }, juce::TextButton { "Reset" }
     };
-    std::array<juce::ToggleButton, 5> activeStageToggles;
+    std::array<juce::ToggleButton, 6> activeStageToggles;
     juce::TextButton resetButton { "Reset All Stages" };
     juce::TextButton randomizeButton { "Randomize All Stages" };
     juce::Label sequenceLabel;
@@ -231,7 +231,7 @@ private:
     juce::TextButton resetSequenceButton { "Reset Order" };
     juce::TextButton randomizeSequenceButton { "Rand Order" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;
-    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 15> sliderAttachments;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 18> sliderAttachments;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> rmsAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> dcAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oversamplingAttachment;
