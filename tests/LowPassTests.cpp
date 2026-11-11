@@ -171,6 +171,63 @@ bool activationIsSmooth()
     return maximumStep < 0.5f;
 }
 
+bool pendingFilterOnlyUpdateAppliesNewestCutoff()
+{
+    constexpr int localBlockSize = 64;
+    auto curve = TransferCurveParameters {};
+    curve.activeStages.fill (false);
+    curve.activeStages[static_cast<size_t> (TransferCurveStage::filterLowPass)] = true;
+    curve.filterCutoffHz = 20000.0;
+    curve.filterSlopeDbPerOctave = 48;
+    auto prepared = prepareTransferCurve (curve, 1);
+
+    PkDistDspTargets targets;
+    targets.curve = curve;
+    targets.preparedCurve = prepared;
+    targets.amount = 1.0f;
+    PkDistDspKernel kernel;
+    kernel.prepare (sampleRate, localBlockSize, 1, targets);
+
+    auto phase = 0.0;
+    const auto processBlock = [&] (double cutoff)
+    {
+        curve.filterCutoffHz = cutoff;
+        targets.curve = curve;
+        targets.preparedCurve.parameters.filterCutoffHz = cutoff;
+        juce::AudioBuffer<float> buffer (1, localBlockSize);
+        for (auto sample = 0; sample < localBlockSize; ++sample)
+        {
+            buffer.setSample (0, sample, static_cast<float> (0.5 * std::sin (phase)));
+            phase += 2.0 * transferCurvePi * 1000.0 / sampleRate;
+        }
+        kernel.process (buffer, 1, targets);
+        return buffer;
+    };
+
+    for (auto block = 0; block < 40; ++block)
+        processBlock (20000.0);
+    processBlock (5000.0);
+    processBlock (200.0);
+    for (auto block = 0; block < 60; ++block)
+        processBlock (200.0);
+
+    auto energy = 0.0;
+    constexpr auto captureBlocks = 64;
+    for (auto block = 0; block < captureBlocks; ++block)
+    {
+        const auto output = processBlock (200.0);
+        for (auto sample = 0; sample < localBlockSize; ++sample)
+        {
+            const auto value = static_cast<double> (output.getSample (0, sample));
+            if (! std::isfinite (value))
+                return false;
+            energy += value * value;
+        }
+    }
+    const auto rms = std::sqrt (energy / (captureBlocks * localBlockSize));
+    return rms < 0.002;
+}
+
 bool rmsReferenceIncludesFilter()
 {
     auto bypass = TransferCurveParameters {};
@@ -336,7 +393,8 @@ int main()
             static_cast<size_t> (TransferCurveStage::filterLowPass)])
         return 5;
 
-    if (! activationIsSmooth() || ! rmsReferenceIncludesFilter()
+    if (! activationIsSmooth() || ! pendingFilterOnlyUpdateAppliesNewestCutoff()
+        || ! rmsReferenceIncludesFilter()
         || ! asymmetricRmsCompensationIsBounded())
         return 6;
 

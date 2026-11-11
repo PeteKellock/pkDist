@@ -58,8 +58,10 @@ private:
                                       FilterBank& filter, size_t channel,
                                       bool useSmoothedCurve, const TransferCurveParameters* smoothed,
                                       double sampleRate) noexcept;
-    void updatePreparedTarget (const PreparedTransferCurve& snapshot) noexcept;
-    void beginPreparedTransition (const PreparedTransferCurve& snapshot) noexcept;
+    void updatePreparedTarget (const PreparedTransferCurve& snapshot,
+                               float normalizationGain) noexcept;
+    void beginPreparedTransition (const PreparedTransferCurve& snapshot,
+                                 float normalizationGain) noexcept;
 
     std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 15> smoothedCurveParameters;
     std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 15> oversampledCurveSmoothers;
@@ -68,20 +70,27 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedDcMix;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> oversamplingMix;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> curveTransitionMix;
-    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> oversampledCurveTransitionMix;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedLevelIndependence;
     PreparedTransferCurve currentPreparedCurve;
     PreparedTransferCurve transitionFromCurve;
     PreparedTransferCurve transitionToCurve;
     PreparedTransferCurve pendingPreparedCurve;
+    float transitionFromNormalizationGain = 1.0f;
+    float transitionToNormalizationGain = 1.0f;
+    float pendingNormalizationGain = 1.0f;
     bool hasPreparedCurve = false;
     bool transitioningCurve = false;
     bool hasPendingPreparedCurve = false;
 
     juce::dsp::Oversampling<float> oversampler { 2, 2,
         juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true };
+    juce::dsp::Oversampling<float> transitionOversampler { 2, 2,
+        juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true };
     juce::AudioBuffer<float> oversampledWetBuffer;
+    juce::AudioBuffer<float> oversampledTransitionWetBuffer;
     std::array<juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None>, 4> alignmentDelays;
+    std::array<juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None>, 2>
+        transitionWetAlignmentDelays;
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> gainAlignmentDelay;
     juce::AudioBuffer<float> preCompandedBuffer;
     juce::AudioBuffer<float> compansionGainBuffers;
@@ -96,6 +105,7 @@ private:
     std::array<FilterBank, 2> normalFilterBanks;
     std::array<FilterBank, 2> oversampledFilterBanks;
     size_t activeFilterBank = 0;
+    bool transitionWetAlignmentActive = false;
 };
 
 // Deterministic off-thread reference render used by static RMS compensation.

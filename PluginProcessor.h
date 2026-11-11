@@ -55,7 +55,10 @@ public:
     bool setActiveStage (size_t stageIndex, bool active) noexcept;
     PreparedTransferCurve getPreparedTransferCurve() const noexcept;
     void setLinearCurveMode (LinearCurveMode mode) noexcept;
+    void setLinearRandomFractions (const std::array<float, 7>& fractions) noexcept;
     void resetLinearRandomFractions() noexcept;
+    void beginRandomizationUpdate() noexcept;
+    void endRandomizationUpdate() noexcept;
     float getNormalizationGain() const noexcept;
     float getDspLoad() const noexcept { return dspLoadPercent.load (std::memory_order_relaxed); }
 
@@ -109,6 +112,8 @@ private:
     std::atomic<uint64_t> lastSubmittedSequence { 0 };
 
     std::atomic<bool> linearRandomMode { false };
+    std::atomic<bool> randomizationBatchActive { false };
+    std::atomic<bool> randomizationUpdatePending { false };
     std::atomic<bool> restoringState { false };
     std::atomic_flag compansionParameterUpdateInProgress = ATOMIC_FLAG_INIT;
     std::atomic<uint64_t> randomRequestSequence { 0 };

@@ -139,8 +139,6 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
         static_cast<float> (initialTargets.compansion.levelIndependence));
     curveTransitionMix.reset (sampleRate, 0.02);
     curveTransitionMix.setCurrentAndTargetValue (1.0f);
-    oversampledCurveTransitionMix.reset (sampleRate * 4.0, 0.02);
-    oversampledCurveTransitionMix.setCurrentAndTargetValue (1.0f);
     currentPreparedCurve = initialTargets.preparedCurve;
     hasPreparedCurve = true;
     transitioningCurve = false;
@@ -155,10 +153,13 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
     preCompandedBuffer.setSize (preparedChannels, preparedBlockSize, false, false, true);
     compansionGainBuffers.setSize (1, preparedBlockSize, false, false, true);
     oversampler.initProcessing (static_cast<size_t> (preparedBlockSize));
+    transitionOversampler.initProcessing (static_cast<size_t> (preparedBlockSize));
     fixedLatencySamples = juce::roundToInt (oversampler.getLatencyInSamples());
     oversampledWetBuffer.setSize (2, preparedBlockSize, false, false, true);
+    oversampledTransitionWetBuffer.setSize (2, preparedBlockSize, false, false, true);
 
     activeFilterBank = 0;
+    transitionWetAlignmentActive = false;
     for (auto& bank : normalFilterBanks)
         bank.configure (initialTargets.curve.filterCutoffHz,
                         initialTargets.curve.filterSlopeDbPerOctave, sampleRate);
@@ -176,6 +177,13 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
         delay.setDelay (static_cast<float> (fixedLatencySamples));
         delay.reset();
     }
+    for (auto& delay : transitionWetAlignmentDelays)
+    {
+        delay.setMaximumDelayInSamples (juce::jmax (1, fixedLatencySamples));
+        delay.prepare (delaySpec);
+        delay.setDelay (static_cast<float> (fixedLatencySamples));
+        delay.reset();
+    }
     gainAlignmentDelay.setMaximumDelayInSamples (juce::jmax (1, fixedLatencySamples));
     gainAlignmentDelay.prepare (delaySpec);
     gainAlignmentDelay.setDelay (static_cast<float> (fixedLatencySamples));
@@ -187,6 +195,7 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
     }
 
     oversampler.reset();
+    transitionOversampler.reset();
     compansionEnvelope.reset();
     previousDcInput.fill (0.0f);
     previousDcOutput.fill (0.0f);
@@ -195,10 +204,13 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
         std::exp (-2.0 * std::acos (-1.0) * 5.0 / safeSampleRate));
 }
 
-void PkDistDspKernel::beginPreparedTransition (const PreparedTransferCurve& snapshot) noexcept
+void PkDistDspKernel::beginPreparedTransition (const PreparedTransferCurve& snapshot,
+                                               float normalizationGain) noexcept
 {
     transitionFromCurve = currentPreparedCurve;
     transitionToCurve = snapshot;
+    transitionFromNormalizationGain = smoothedNormalizationGain.getCurrentValue();
+    transitionToNormalizationGain = normalizationGain;
     transitioningCurve = true;
     const auto nextBank = 1u - activeFilterBank;
     const auto sameFilterPath = transitionFromCurve.parameters.stageOrder
@@ -224,11 +236,10 @@ void PkDistDspKernel::beginPreparedTransition (const PreparedTransferCurve& snap
     }
     curveTransitionMix.setCurrentAndTargetValue (0.0f);
     curveTransitionMix.setTargetValue (1.0f);
-    oversampledCurveTransitionMix.setCurrentAndTargetValue (0.0f);
-    oversampledCurveTransitionMix.setTargetValue (1.0f);
 }
 
-void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapshot) noexcept
+void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapshot,
+                                           float normalizationGain) noexcept
 {
     if (! hasPreparedCurve)
     {
@@ -252,24 +263,39 @@ void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapsho
             != currentPreparedCurve.parameters.filterSlopeDbPerOctave;
     if (transitioningCurve)
     {
-        if (snapshot.generation != transitionToCurve.generation)
+        const auto differsFromTransitionTarget = snapshot.generation != transitionToCurve.generation
+            || std::memcmp (&snapshot.parameters.filterCutoffHz,
+                            &transitionToCurve.parameters.filterCutoffHz,
+                            sizeof (double)) != 0
+            || snapshot.parameters.filterSlopeDbPerOctave
+                != transitionToCurve.parameters.filterSlopeDbPerOctave
+            || std::abs (normalizationGain - transitionToNormalizationGain) > 1.0e-6f;
+        if (differsFromTransitionTarget)
         {
             pendingPreparedCurve = snapshot;
+            pendingNormalizationGain = normalizationGain;
             hasPendingPreparedCurve = true;
         }
         return;
     }
 
-    if (snapshot.generation == currentPreparedCurve.generation)
+    const auto normalizationGainChanged = std::abs (normalizationGain
+        - smoothedNormalizationGain.getTargetValue()) > 1.0e-6f;
+    if (snapshot.generation == currentPreparedCurve.generation
+        && ! filterSettingsChanged && ! normalizationGainChanged)
         return;
 
-    if (! fromUsesNormalization && ! toUsesNormalization && ! filterSettingsChanged)
+    const auto rmsTransition = currentPreparedCurve.parameters.rmsNormalize
+        || snapshot.parameters.rmsNormalize;
+    if (! fromUsesNormalization && ! toUsesNormalization && ! filterSettingsChanged
+        && ! (rmsTransition && snapshot.generation != currentPreparedCurve.generation)
+        && ! normalizationGainChanged)
     {
         currentPreparedCurve = snapshot;
         return;
     }
 
-    beginPreparedTransition (snapshot);
+    beginPreparedTransition (snapshot, normalizationGain);
 }
 
 void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChannels,
@@ -279,7 +305,7 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
     jassert (buffer.getNumSamples() >= 0);
 
     const auto curveTargets = getCurveValues (targets.curve);
-    updatePreparedTarget (targets.preparedCurve);
+    updatePreparedTarget (targets.preparedCurve, targets.normalizationGain);
     for (size_t i = 0; i < smoothedCurveParameters.size(); ++i)
     {
         smoothedCurveParameters[i].setTargetValue (curveTargets[i]);
@@ -289,7 +315,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
     smoothedAmount.setTargetValue (targets.amount);
     smoothedDcMix.setTargetValue (targets.dcMix);
     oversamplingMix.setTargetValue (targets.oversamplingEnabled ? 1.0f : 0.0f);
-    smoothedNormalizationGain.setTargetValue (targets.normalizationGain);
+    if (! transitioningCurve)
+        smoothedNormalizationGain.setTargetValue (targets.normalizationGain);
     smoothedLevelIndependence.setTargetValue (static_cast<float> (
         std::clamp (targets.compansion.levelIndependence, 0.0, 1.0)));
 
@@ -339,16 +366,17 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
 
         auto oversampledBlock = juce::dsp::AudioBlock<float> (oversampledWetBuffer)
                                     .getSubBlock (0, static_cast<size_t> (chunkSize));
+        auto oversampledTransitionBlock = juce::dsp::AudioBlock<float> (
+            oversampledTransitionWetBuffer).getSubBlock (0, static_cast<size_t> (chunkSize));
         if (oversamplingActive)
         {
             auto inputBlock = juce::dsp::AudioBlock<const float> (preCompandedBuffer)
                                   .getSubBlock (0, static_cast<size_t> (chunkSize));
             auto highRateBlock = oversampler.processSamplesUp (inputBlock);
+            auto highRateTransitionBlock = transitionOversampler.processSamplesUp (inputBlock);
             for (size_t sample = 0; sample < highRateBlock.getNumSamples(); ++sample)
             {
                 const auto transitioning = transitioningCurve;
-                const auto curveMix = transitioning
-                    ? oversampledCurveTransitionMix.getNextValue() : 1.0f;
                 TransferCurveParameters highRateParameters;
                 highRateParameters.a1 = oversampledCurveSmoothers[0].getNextValue();
                 highRateParameters.a2 = oversampledCurveSmoothers[1].getNextValue();
@@ -375,26 +403,28 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 highRateParameters.activeStages = currentPreparedCurve.parameters.activeStages;
                 for (size_t channel = 0; channel < highRateBlock.getNumChannels(); ++channel)
                 {
-                    auto* samples = highRateBlock.getChannelPointer (channel);
+                    auto* fromSamples = highRateBlock.getChannelPointer (channel);
+                    auto* toSamples = highRateTransitionBlock.getChannelPointer (channel);
                     if (transitioning)
                     {
-                        const auto oldWet = evaluateChainSample (samples[sample],
+                        fromSamples[sample] = evaluateChainSample (fromSamples[sample],
                             transitionFromCurve, oversampledFilterBanks[activeFilterBank],
                             channel, false, nullptr, processingSampleRate * 4.0);
-                        const auto newWet = evaluateChainSample (samples[sample],
+                        toSamples[sample] = evaluateChainSample (toSamples[sample],
                             transitionToCurve, oversampledFilterBanks[1u - activeFilterBank],
                             channel, false, nullptr, processingSampleRate * 4.0);
-                        samples[sample] = static_cast<float> (oldWet + curveMix * (newWet - oldWet));
                     }
                     else
                     {
-                        samples[sample] = evaluateChainSample (samples[sample],
+                        fromSamples[sample] = evaluateChainSample (fromSamples[sample],
                             currentPreparedCurve, oversampledFilterBanks[activeFilterBank],
                             channel, true, &highRateParameters, processingSampleRate * 4.0);
+                        toSamples[sample] = fromSamples[sample];
                     }
                 }
             }
             oversampler.processSamplesDown (oversampledBlock);
+            transitionOversampler.processSamplesDown (oversampledTransitionBlock);
         }
         else
         {
@@ -402,8 +432,6 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             {
                 for (auto& smoother : oversampledCurveSmoothers)
                     smoother.getNextValue();
-                if (transitioningCurve)
-                    oversampledCurveTransitionMix.getNextValue();
             }
         }
 
@@ -450,35 +478,63 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 auto& input = channelData[channelIndex][sample];
                 const auto dry = input;
                 const auto companded = preCompandedBuffer.getSample (channel, sample);
-                const auto normalWet = transitioning
-                    ? [&]
-                      {
-                    const auto oldWet = evaluateChainSample (companded,
+                auto normalWet = 0.0f;
+                auto normalTransitionWet = 0.0f;
+                if (transitioning)
+                {
+                    normalWet = evaluateChainSample (companded,
                         transitionFromCurve, normalFilterBanks[activeFilterBank],
                         channelIndex, false, nullptr, processingSampleRate);
-                    const auto newWet = evaluateChainSample (companded,
+                    normalTransitionWet = evaluateChainSample (companded,
                         transitionToCurve, normalFilterBanks[1u - activeFilterBank],
                         channelIndex, false, nullptr, processingSampleRate);
-                          return static_cast<float> (oldWet + curveMix * (newWet - oldWet));
-                      }()
-                : evaluateChainSample (companded, currentPreparedCurve,
-                      normalFilterBanks[activeFilterBank], channelIndex,
-                      true, &current, processingSampleRate);
+                }
+                else
+                {
+                    normalWet = evaluateChainSample (companded, currentPreparedCurve,
+                        normalFilterBanks[activeFilterBank], channelIndex,
+                        true, &current, processingSampleRate);
+                    normalTransitionWet = normalWet;
+                }
                 auto& dryAlignment = alignmentDelays[channelIndex * 2];
-                auto& wetAlignment = alignmentDelays[channelIndex * 2 + 1];
+                auto& wetAlignment = transitionWetAlignmentActive
+                    ? transitionWetAlignmentDelays[channelIndex]
+                    : alignmentDelays[channelIndex * 2 + 1];
+                auto& transitionWetAlignment = transitionWetAlignmentActive
+                    ? alignmentDelays[channelIndex * 2 + 1]
+                    : transitionWetAlignmentDelays[channelIndex];
                 dryAlignment.pushSample (0, dry);
                 const auto alignedDry = dryAlignment.popSample (0);
                 wetAlignment.pushSample (0, normalWet);
                 const auto alignedNormalWet = wetAlignment.popSample (0);
+                transitionWetAlignment.pushSample (0, normalTransitionWet);
+                const auto alignedTransitionNormalWet = transitionWetAlignment.popSample (0);
                 const auto oversampledWet = oversamplingActive
                     ? oversampledBlock.getChannelPointer (static_cast<size_t> (channel))[sample]
                     : 0.0f;
-                const auto curveOutput = alignedNormalWet + modeMix * (oversampledWet - alignedNormalWet);
+                const auto oversampledTransitionWet = oversamplingActive
+                    ? oversampledTransitionBlock.getChannelPointer (
+                        static_cast<size_t> (channel))[sample]
+                    : 0.0f;
+                const auto curveOutput = alignedNormalWet
+                    + modeMix * (oversampledWet - alignedNormalWet);
+                const auto transitionCurveOutput = alignedTransitionNormalWet
+                    + modeMix * (oversampledTransitionWet - alignedTransitionNormalWet);
                 auto processed = curveOutput;
                 const auto alignedGain = alignedGains[sample];
                 if (alignedGain > 1.0f)
                     processed /= alignedGain;
-                processed *= normalizationGain;
+                if (transitioning)
+                {
+                    auto transitionProcessed = transitionCurveOutput;
+                    if (alignedGain > 1.0f)
+                        transitionProcessed /= alignedGain;
+                    processed *= transitionFromNormalizationGain;
+                    transitionProcessed *= transitionToNormalizationGain;
+                    processed += curveMix * (transitionProcessed - processed);
+                }
+                else
+                    processed *= normalizationGain;
 
                 const auto blocked = processed - previousDcInput[channelIndex]
                                    + dcFilterCoefficient * previousDcOutput[channelIndex];
@@ -491,24 +547,54 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             if (transitioningCurve && curveTransitionMix.getCurrentValue() >= 1.0f)
             {
                 activeFilterBank = 1u - activeFilterBank;
+                transitionWetAlignmentActive = ! transitionWetAlignmentActive;
                 currentPreparedCurve = transitionToCurve;
                 transitioningCurve = false;
+                const auto completedCurveValues = getCurveValues (
+                    currentPreparedCurve.parameters);
+                for (size_t parameter = 0; parameter < completedCurveValues.size(); ++parameter)
+                {
+                    smoothedCurveParameters[parameter].setCurrentAndTargetValue (
+                        completedCurveValues[parameter]);
+                    oversampledCurveSmoothers[parameter].setCurrentAndTargetValue (
+                        completedCurveValues[parameter]);
+                }
+                smoothedNormalizationGain.setCurrentAndTargetValue (
+                    transitionToNormalizationGain);
                 if (hasPendingPreparedCurve)
                 {
                     const auto pending = pendingPreparedCurve;
                     hasPendingPreparedCurve = false;
-                    if (pending.generation != currentPreparedCurve.generation)
+                    const auto pendingUsesNormalization = pending.parameters.normalizeTC
+                        || pending.parameters.normalizeEveryStage;
+                    const auto pendingFilterChanged = std::memcmp (
+                            &pending.parameters.filterCutoffHz,
+                            &currentPreparedCurve.parameters.filterCutoffHz,
+                            sizeof (double)) != 0
+                        || pending.parameters.filterSlopeDbPerOctave
+                            != currentPreparedCurve.parameters.filterSlopeDbPerOctave;
+                    const auto pendingGainChanged = std::abs (pendingNormalizationGain
+                        - smoothedNormalizationGain.getCurrentValue()) > 1.0e-6f;
+                    const auto pendingGenerationChanged
+                        = pending.generation != currentPreparedCurve.generation;
+                    if (pendingGenerationChanged
+                        || pendingFilterChanged || pendingGainChanged
+                        || pending.parameters.stageOrder
+                            != currentPreparedCurve.parameters.stageOrder
+                        || pending.parameters.activeStages
+                            != currentPreparedCurve.parameters.activeStages)
                     {
-                        const auto pendingUsesNormalization = pending.parameters.normalizeTC
-                            || pending.parameters.normalizeEveryStage;
                         if (pendingUsesNormalization
                             || currentPreparedCurve.parameters.normalizeTC
                             || currentPreparedCurve.parameters.normalizeEveryStage
+                            || currentPreparedCurve.parameters.rmsNormalize
+                            || pending.parameters.rmsNormalize
+                            || pendingFilterChanged || pendingGainChanged
                             || pending.parameters.stageOrder
                                 != currentPreparedCurve.parameters.stageOrder
                             || pending.parameters.activeStages
                                 != currentPreparedCurve.parameters.activeStages)
-                            beginPreparedTransition (pending);
+                            beginPreparedTransition (pending, pendingNormalizationGain);
                         else
                             currentPreparedCurve = pending;
                     }

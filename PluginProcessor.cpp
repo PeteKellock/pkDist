@@ -276,21 +276,39 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     const auto rawSnapshot = getTransferCurveParameters();
     const auto preparedSnapshot = getPreparedTransferCurve();
+    const auto submittedSequence = lastSubmittedSequence.load (std::memory_order_acquire);
+    const auto resultSequence = computedNormalizationSequence.load (std::memory_order_acquire);
+    const auto preparedMatchesRequest = preparedSnapshot.generation == submittedSequence
+        && (! rawSnapshot.rmsNormalize || resultSequence == submittedSequence);
+    const auto batchActive = randomizationBatchActive.load (std::memory_order_acquire);
+    const auto pendingRandomization = randomizationUpdatePending.load (std::memory_order_acquire);
+    const auto holdRandomizedCurve = batchActive || (pendingRandomization
+        && (! preparedMatchesRequest
+            || ! sameCurveParameters (rawSnapshot, preparedSnapshot.parameters)));
+
+    if (pendingRandomization && ! batchActive && preparedMatchesRequest
+        && sameCurveParameters (rawSnapshot, preparedSnapshot.parameters))
+        randomizationUpdatePending.store (false, std::memory_order_release);
+    const auto& processingSnapshot = holdRandomizedCurve
+        ? preparedSnapshot.parameters : rawSnapshot;
 
     auto normalizationTarget = 1.0f;
-    if (rawSnapshot.rmsNormalize)
+    if (processingSnapshot.rmsNormalize)
     {
-        const auto resultSequence = computedNormalizationSequence.load (std::memory_order_acquire);
-        if (resultSequence != 0
-            && resultSequence == lastSubmittedSequence.load (std::memory_order_acquire))
+        if (! holdRandomizedCurve && resultSequence != 0
+            && resultSequence == submittedSequence
+            && preparedSnapshot.generation == submittedSequence)
             normalizationTarget = computedNormalizationGain.load (std::memory_order_relaxed);
         else
             normalizationTarget = dspKernel.getNormalizationGainTarget();
     }
 
     PkDistDspTargets targets;
-    targets.curve = rawSnapshot;
+    targets.curve = processingSnapshot;
     targets.preparedCurve = preparedSnapshot;
+    targets.preparedCurve.parameters.filterCutoffHz = processingSnapshot.filterCutoffHz;
+    targets.preparedCurve.parameters.filterSlopeDbPerOctave
+        = processingSnapshot.filterSlopeDbPerOctave;
     targets.compansion.levelIndependence = levelIndependenceParameter->load (
         std::memory_order_relaxed);
     targets.compansion.attackMilliseconds = compansionAttackParameter->load (
@@ -418,8 +436,26 @@ void PkDistAudioProcessor::setLinearCurveMode (LinearCurveMode mode) noexcept
     }
     else
     {
-        randomRequestSequence.fetch_add (1, std::memory_order_acq_rel);
+        if (! randomizationBatchActive.load (std::memory_order_acquire))
+            randomRequestSequence.fetch_add (1, std::memory_order_acq_rel);
     }
+}
+
+void PkDistAudioProcessor::setLinearRandomFractions (
+    const std::array<float, 7>& fractions) noexcept
+{
+    publishRandomFractions (fractions);
+}
+
+void PkDistAudioProcessor::beginRandomizationUpdate() noexcept
+{
+    randomizationUpdatePending.store (true, std::memory_order_release);
+    randomizationBatchActive.store (true, std::memory_order_release);
+}
+
+void PkDistAudioProcessor::endRandomizationUpdate() noexcept
+{
+    randomizationBatchActive.store (false, std::memory_order_release);
 }
 
 void PkDistAudioProcessor::resetLinearRandomFractions() noexcept
@@ -439,6 +475,13 @@ void PkDistAudioProcessor::parameterChanged (const juce::String& parameterID, fl
     juce::ignoreUnused (newValue);
     if (restoringState.load (std::memory_order_acquire))
         return;
+
+    if (randomizationBatchActive.load (std::memory_order_acquire))
+    {
+        if (parameterID == "linearSegments" || parameterID == "linearMaxDeviation")
+            linearRandomMode.store (true, std::memory_order_release);
+        return;
+    }
 
     if (parameterID == "linearPosition" || parameterID == "linearDeviation")
     {
@@ -768,6 +811,9 @@ void PkDistAudioProcessor::run()
     {
         wait (5);
 
+        if (randomizationBatchActive.load (std::memory_order_acquire))
+            continue;
+
         const auto randomRequest = randomRequestSequence.load (std::memory_order_acquire);
         if (randomRequest != randomRequestHandledSequence.load (std::memory_order_acquire))
         {
@@ -829,7 +875,8 @@ void PkDistAudioProcessor::run()
                   referenceSettings.dcMix)
             : 1.0;
         prepared.rmsGain = gain;
-        if (mailboxSequence.load (std::memory_order_seq_cst) == sequence
+        if (! randomizationBatchActive.load (std::memory_order_acquire)
+            && mailboxSequence.load (std::memory_order_seq_cst) == sequence
             && sameCurveParameters (snapshot, getTransferCurveParameters())
             && sameReferenceSettings (referenceSettings, getRmsReferenceSettings()))
         {
@@ -837,6 +884,8 @@ void PkDistAudioProcessor::run()
             computedNormalizationSequence.store (sequence, std::memory_order_release);
             publishPreparedSnapshot (prepared);
             lastCalculatedSequence = sequence;
+            if (randomizationUpdatePending.load (std::memory_order_acquire))
+                randomizationUpdatePending.store (false, std::memory_order_release);
         }
     }
 }

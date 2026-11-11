@@ -199,13 +199,79 @@ float renderWithRmsGain (bool normalizeTC, bool normalizeEveryStage)
     }
     return last;
 }
+
+bool rmsCurveTransitionKeepsMatchedLevel (bool oversampling)
+{
+    constexpr int blockSize = 64;
+    PkDistDspTargets targets;
+    targets.amount = 1.0f;
+    targets.oversamplingEnabled = oversampling;
+    targets.curve.a1 = 0.5;
+    targets.curve.rmsNormalize = true;
+    targets.preparedCurve = prepareTransferCurve (targets.curve, 1);
+    targets.normalizationGain = 1.0f;
+
+    PkDistDspKernel kernel;
+    kernel.prepare (48000.0, blockSize, 1, targets);
+    for (int block = 0; block < 64; ++block)
+    {
+        juce::AudioBuffer<float> buffer (1, blockSize);
+        for (int sample = 0; sample < blockSize; ++sample)
+            buffer.setSample (0, sample, 0.2f);
+        kernel.process (buffer, 1, targets);
+    }
+
+    targets.curve.a1 = 1.0;
+    targets.preparedCurve = prepareTransferCurve (targets.curve, 2);
+    targets.preparedCurve.rmsGain = 0.5;
+    targets.normalizationGain = 0.5f;
+    const auto expectedSteadyOutput = evaluatePreparedTransferCurve (
+        0.2, targets.preparedCurve) * targets.normalizationGain;
+    auto maximumValue = -10.0;
+    auto finalValue = 0.0;
+    for (int block = 0; block < 30; ++block)
+    {
+        juce::AudioBuffer<float> buffer (1, blockSize);
+        for (int sample = 0; sample < blockSize; ++sample)
+            buffer.setSample (0, sample, 0.2f);
+        kernel.process (buffer, 1, targets);
+        for (int sample = 0; sample < blockSize; ++sample)
+        {
+            maximumValue = std::max (maximumValue,
+                static_cast<double> (buffer.getSample (0, sample)));
+            if (! std::isfinite (buffer.getSample (0, sample)))
+                return false;
+        }
+        finalValue = buffer.getSample (0, blockSize - 1);
+    }
+    return maximumValue <= expectedSteadyOutput * 1.01 + 1.0e-4
+        && std::abs (finalValue - expectedSteadyOutput) < 1.0e-3;
+}
 }
 
 int main()
 {
-    if (! sequenceTransitionIsSmooth (false) || ! sequenceTransitionIsSmooth (true)
-        || ! activationTransitionIsSmooth (false, false)
-        || ! activationTransitionIsSmooth (true, true))
+    const auto normalSequenceSmooth = sequenceTransitionIsSmooth (false);
+    const auto normalizedSequenceSmooth = sequenceTransitionIsSmooth (true);
+    const auto normalActivationSmooth = activationTransitionIsSmooth (false, false);
+    const auto oversampledActivationSmooth = activationTransitionIsSmooth (true, true);
+    const auto normalRmsTransitionSmooth = rmsCurveTransitionKeepsMatchedLevel (false);
+    const auto oversampledRmsTransitionSmooth = rmsCurveTransitionKeepsMatchedLevel (true);
+    if (! normalSequenceSmooth)
+        std::cerr << "Normal-rate stage-order transition failed.\n";
+    if (! normalizedSequenceSmooth)
+        std::cerr << "Normalized stage-order transition failed.\n";
+    if (! normalActivationSmooth)
+        std::cerr << "Normal-rate activation transition failed.\n";
+    if (! oversampledActivationSmooth)
+        std::cerr << "Oversampled activation transition failed.\n";
+    if (! normalRmsTransitionSmooth)
+        std::cerr << "Normal-rate RMS-matched curve transition failed.\n";
+    if (! oversampledRmsTransitionSmooth)
+        std::cerr << "Oversampled RMS-matched curve transition failed.\n";
+    if (! normalSequenceSmooth || ! normalizedSequenceSmooth || ! normalActivationSmooth
+        || ! oversampledActivationSmooth || ! normalRmsTransitionSmooth
+        || ! oversampledRmsTransitionSmooth)
     {
         std::cerr << "Stage sequence or activation changes were not smoothly crossfaded.\n";
         return 90;

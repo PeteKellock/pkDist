@@ -867,12 +867,16 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         const auto selectedStep = random->nextInt (count + 1);
         slider.setValue (minimum + selectedStep * step, juce::sendNotificationSync);
     };
-    const auto randomizeLinearSection = [this, randomizeSlider]
+    const auto randomizeLinearSection = [this, randomizeSlider, random]
     {
         for (size_t i = 0; i < linearSliders.size(); ++i)
             randomizeSlider (linearSliders[i], linearParameterMinimums[i],
                              linearParameterMaximums[i], linearParameterSteps[i]);
+        std::array<float, 7> fractions {};
+        for (auto& fraction : fractions)
+            fraction = 2.0f * random->nextFloat() - 1.0f;
         pluginProcessor.setLinearCurveMode (LinearCurveMode::random);
+        pluginProcessor.setLinearRandomFractions (fractions);
     };
     const auto randomizeCurveRange = [this, randomizeSlider] (size_t first, size_t count)
     {
@@ -900,12 +904,42 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     sectionRandomizeButtons[3].setName ("randomizeSinusoid");
     sectionRandomizeButtons[4].setName ("randomizeClipping");
     sectionRandomizeButtons[5].setName ("randomizeFilter");
-    sectionRandomizeButtons[0].onClick = randomizeLinearSection;
-    sectionRandomizeButtons[1].onClick = [randomizeCurveRange] { randomizeCurveRange (9, 5); };
-    sectionRandomizeButtons[2].onClick = [randomizeCurveRange] { randomizeCurveRange (0, 5); };
-    sectionRandomizeButtons[3].onClick = [randomizeCurveRange] { randomizeCurveRange (5, 4); };
-    sectionRandomizeButtons[4].onClick = [randomizeCurveRange] { randomizeCurveRange (14, 2); };
-    sectionRandomizeButtons[5].onClick = [randomizeCurveRange] { randomizeCurveRange (16, 2); };
+    sectionRandomizeButtons[0].onClick = [this, randomizeLinearSection]
+    {
+        pluginProcessor.beginRandomizationUpdate();
+        randomizeLinearSection();
+        pluginProcessor.endRandomizationUpdate();
+    };
+    sectionRandomizeButtons[1].onClick = [this, randomizeCurveRange]
+    {
+        pluginProcessor.beginRandomizationUpdate();
+        randomizeCurveRange (9, 5);
+        pluginProcessor.endRandomizationUpdate();
+    };
+    sectionRandomizeButtons[2].onClick = [this, randomizeCurveRange]
+    {
+        pluginProcessor.beginRandomizationUpdate();
+        randomizeCurveRange (0, 5);
+        pluginProcessor.endRandomizationUpdate();
+    };
+    sectionRandomizeButtons[3].onClick = [this, randomizeCurveRange]
+    {
+        pluginProcessor.beginRandomizationUpdate();
+        randomizeCurveRange (5, 4);
+        pluginProcessor.endRandomizationUpdate();
+    };
+    sectionRandomizeButtons[4].onClick = [this, randomizeCurveRange]
+    {
+        pluginProcessor.beginRandomizationUpdate();
+        randomizeCurveRange (14, 2);
+        pluginProcessor.endRandomizationUpdate();
+    };
+    sectionRandomizeButtons[5].onClick = [this, randomizeCurveRange]
+    {
+        pluginProcessor.beginRandomizationUpdate();
+        randomizeCurveRange (16, 2);
+        pluginProcessor.endRandomizationUpdate();
+    };
     for (auto& button : sectionRandomizeButtons)
         addAndMakeVisible (button);
 
@@ -952,10 +986,12 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     };
     randomizeButton.onClick = [this, randomizeSlider, randomizeLinearSection]
     {
+        pluginProcessor.beginRandomizationUpdate();
         for (size_t i = 0; i < sliders.size(); ++i)
             randomizeSlider (sliders[i], parameterMinimums[i],
                              parameterMaximums[i], parameterSteps[i]);
         randomizeLinearSection();
+        pluginProcessor.endRandomizationUpdate();
     };
     addAndMakeVisible (resetButton);
     randomizeButton.setName ("randomizeAll");
