@@ -109,6 +109,8 @@ void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapsho
                                  || snapshot.parameters.normalizeEveryStage;
     const auto orderChanged = snapshot.parameters.stageOrder
                            != currentPreparedCurve.parameters.stageOrder;
+    const auto activeStagesChanged = snapshot.parameters.activeStages
+                                  != currentPreparedCurve.parameters.activeStages;
     if (transitioningCurve)
     {
         if (snapshot.generation != transitionToCurve.generation)
@@ -122,7 +124,8 @@ void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapsho
     if (snapshot.generation == currentPreparedCurve.generation)
         return;
 
-    if (! fromUsesNormalization && ! toUsesNormalization && ! orderChanged)
+    if (! fromUsesNormalization && ! toUsesNormalization && ! orderChanged
+        && ! activeStagesChanged)
     {
         currentPreparedCurve = snapshot;
         return;
@@ -231,6 +234,7 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 highRateParameters.linearMaxDeviation = targets.curve.linearMaxDeviation;
                 highRateParameters.linearRandomFractions = targets.curve.linearRandomFractions;
                 highRateParameters.stageOrder = currentPreparedCurve.parameters.stageOrder;
+                highRateParameters.activeStages = currentPreparedCurve.parameters.activeStages;
                 for (size_t channel = 0; channel < highRateBlock.getNumChannels(); ++channel)
                 {
                     auto* samples = highRateBlock.getChannelPointer (channel);
@@ -297,6 +301,7 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             current.linearMaxDeviation = targets.curve.linearMaxDeviation;
             current.linearRandomFractions = targets.curve.linearRandomFractions;
             current.stageOrder = currentPreparedCurve.parameters.stageOrder;
+            current.activeStages = currentPreparedCurve.parameters.activeStages;
             const auto amount = smoothedAmount.getNextValue();
             const auto normalizationGain = smoothedNormalizationGain.getNextValue();
             const auto dcMix = smoothedDcMix.getNextValue();
@@ -364,7 +369,9 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                             || currentPreparedCurve.parameters.normalizeTC
                             || currentPreparedCurve.parameters.normalizeEveryStage
                             || pending.parameters.stageOrder
-                                != currentPreparedCurve.parameters.stageOrder)
+                                != currentPreparedCurve.parameters.stageOrder
+                            || pending.parameters.activeStages
+                                != currentPreparedCurve.parameters.activeStages)
                             beginPreparedTransition (pending);
                         else
                             currentPreparedCurve = pending;

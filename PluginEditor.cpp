@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <numeric>
 
 namespace
 {
@@ -72,6 +73,7 @@ bool sameParameters (const TransferCurveParameters& a, const TransferCurveParame
         && sameFloat (a.linearMaxDeviation, b.linearMaxDeviation)
         && a.linearRandomFractions == b.linearRandomFractions
         && a.stageOrder == b.stageOrder
+        && a.activeStages == b.activeStages
         && a.rmsNormalize == b.rmsNormalize
         && a.normalizeTC == b.normalizeTC
         && a.normalizeEveryStage == b.normalizeEveryStage;
@@ -247,7 +249,8 @@ void PkDistLookAndFeel::drawToggleButton (juce::Graphics& graphics, juce::Toggle
     graphics.fillEllipse (thumbX, track.getCentreY() - thumbDiameter * 0.5f,
                           thumbDiameter, thumbDiameter);
 
-    auto textArea = bounds.withRight (switchX - 12.0f);
+    const auto labelSwitchGap = button.getName().startsWith ("activeStage") ? 4.0f : 12.0f;
+    auto textArea = bounds.withRight (switchX - labelSwitchGap);
     graphics.setColour (button.findColour (juce::ToggleButton::textColourId));
     graphics.setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
     graphics.drawFittedText (button.getButtonText(), textArea.toNearestInt(),
@@ -268,10 +271,25 @@ void PkDistLookAndFeel::drawLinearSlider (juce::Graphics& graphics, int x, int y
     }
 
     juce::ignoreUnused (minSliderPos, maxSliderPos);
+    const auto sliderName = slider.getName();
+    const auto isCurveStageSlider = std::any_of (
+        parameterIDs.begin(), parameterIDs.end(), [&sliderName] (const char* id)
+        {
+            return sliderName == id;
+        }) || std::any_of (
+        linearParameterIDs.begin(), linearParameterIDs.end(), [&sliderName] (const char* id)
+        {
+            return sliderName == id;
+        });
+    const auto thumbDiameter = std::max (10.0f, ui (17.0f));
+    const auto trackInset = isCurveStageSlider ? thumbDiameter * 0.5f : ui (7.0f);
     const auto trackHeight = std::max (4.0f, ui (6.0f));
-    auto track = juce::Rectangle<float> (static_cast<float> (x) + ui (7.0f),
+    const auto trackWidth = isCurveStageSlider
+        ? juce::jmax (0.0f, static_cast<float> (width) - 2.0f * trackInset)
+        : static_cast<float> (juce::jmax (0, width - ui (14)));
+    auto track = juce::Rectangle<float> (static_cast<float> (x) + trackInset,
                                           static_cast<float> (y) + height * 0.5f - trackHeight * 0.5f,
-                                          static_cast<float> (juce::jmax (0, width - ui (14))),
+                                          trackWidth,
                                           trackHeight);
     const auto thumbX = juce::jlimit (track.getX(), track.getRight(), sliderPos);
 
@@ -280,7 +298,6 @@ void PkDistLookAndFeel::drawLinearSlider (juce::Graphics& graphics, int x, int y
     graphics.setColour (slider.findColour (juce::Slider::trackColourId));
     graphics.fillRoundedRectangle (track.withRight (thumbX), trackHeight * 0.5f);
 
-    const auto thumbDiameter = std::max (10.0f, ui (17.0f));
     graphics.setColour (juce::Colour (0xffbfc4ca));
     graphics.fillEllipse (thumbX - thumbDiameter * 0.5f + ui (0.7f),
                           track.getCentreY() - thumbDiameter * 0.5f + ui (1.0f),
@@ -515,13 +532,16 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         auto& slider = sliders[i];
         slider.setSliderStyle (juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        slider.setName (parameterIDs[i]);
         slider.setRange (parameterMinimums[i], parameterMaximums[i], parameterSteps[i]);
         slider.setNumDecimalPlacesToDisplay (i == 7 ? 0 : 2);
         parameterLabels[i].setText (parameterNames[i], juce::dontSendNotification);
         parameterLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
         parameterLabels[i].setJustificationType (juce::Justification::centredLeft);
+        parameterLabels[i].setBorderSize ({ 0, 0, 0, 0 });
         valueLabels[i].setJustificationType (juce::Justification::centredRight);
         valueLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (18.0f))));
+        valueLabels[i].setBorderSize ({ 0, 0, 0, 0 });
         valueLabels[i].setName (parameterIDs[i]);
         if (i == 10 || i == 11)
         {
@@ -563,13 +583,16 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         auto& slider = linearSliders[i];
         slider.setSliderStyle (juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        slider.setName (linearParameterIDs[i]);
         slider.setRange (linearParameterMinimums[i], linearParameterMaximums[i],
                          linearParameterSteps[i]);
         linearLabels[i].setText (linearParameterNames[i], juce::dontSendNotification);
         linearLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
         linearLabels[i].setJustificationType (juce::Justification::centredLeft);
+        linearLabels[i].setBorderSize ({ 0, 0, 0, 0 });
         linearValueLabels[i].setJustificationType (juce::Justification::centredRight);
         linearValueLabels[i].setFont (juce::Font (juce::FontOptions (uiFont (18.0f))));
+        linearValueLabels[i].setBorderSize ({ 0, 0, 0, 0 });
         linearValueLabels[i].setDisplayText ("0.00");
         linearValueLabels[i].setName (linearParameterIDs[i]);
         addAndMakeVisible (linearLabels[i]);
@@ -717,7 +740,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     dspLoadLabel.setJustificationType (juce::Justification::centredLeft);
     dspLoadLabel.setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
     addAndMakeVisible (dspLoadLabel);
-    sequenceLabel.setText ("TC Sequence", juce::dontSendNotification);
+    sequenceLabel.setText ("Stage Order", juce::dontSendNotification);
     sequenceLabel.setName ("tcSequenceLabel");
     sequenceLabel.setJustificationType (juce::Justification::centredLeft);
     sequenceLabel.setFont (juce::Font (juce::FontOptions (uiFont (18.0f))));
@@ -733,12 +756,23 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     sequenceEditor.onReturnKey = [this] { commitStageSequence(); };
     sequenceEditor.onFocusLost = [this] { commitStageSequence(); };
     addAndMakeVisible (sequenceEditor);
+    resetSequenceButton.setName ("resetSequence");
+    resetSequenceButton.onClick = [this]
+    {
+        pluginProcessor.setTransferCurveStageOrder (defaultTransferCurveStageOrder);
+        sequenceEditor.setText ("LEPSC", juce::dontSendNotification);
+    };
+    addAndMakeVisible (resetSequenceButton);
     randomizeSequenceButton.onClick = [this] { randomizeStageSequence(); };
     randomizeSequenceButton.setName ("randomizeSequence");
     addAndMakeVisible (randomizeSequenceButton);
     graphDisplay.onTimerTick = [this]
     {
         const auto prepared = pluginProcessor.getPreparedTransferCurve();
+        const auto activeStages = pluginProcessor.getActiveStages();
+        for (size_t i = 0; i < activeStages.size(); ++i)
+            if (activeStageToggles[i].getToggleState() != activeStages[i])
+                activeStageToggles[i].setToggleState (activeStages[i], juce::dontSendNotification);
         if (! sequenceEditor.hasKeyboardFocus (true))
             sequenceEditor.setText (pluginProcessor.getTransferCurveStageOrder().size() == 5
                 ? formatTransferCurveStageOrder (pluginProcessor.getTransferCurveStageOrder())
@@ -814,6 +848,22 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     sectionResetButtons[4].onClick = [resetCurveRange] { resetCurveRange (13, 2); };
     for (auto& button : sectionResetButtons)
         addAndMakeVisible (button);
+    constexpr std::array<const char*, 5> activeStageNames
+        { "activeStageLinear", "activeStageExponentialLog", "activeStagePolynomial",
+          "activeStageSinusoid", "activeStageClipping" };
+    const auto activeStages = pluginProcessor.getActiveStages();
+    for (size_t i = 0; i < activeStageToggles.size(); ++i)
+    {
+        auto& toggle = activeStageToggles[i];
+        toggle.setButtonText ("Active");
+        toggle.setName (activeStageNames[i]);
+        toggle.setToggleState (activeStages[i], juce::dontSendNotification);
+        toggle.onClick = [this, i]
+        {
+            pluginProcessor.setActiveStage (i, activeStageToggles[i].getToggleState());
+        };
+        addAndMakeVisible (toggle);
+    }
 
     resetButton.setName ("resetAll");
     resetButton.onClick = [this]
@@ -933,22 +983,37 @@ void PkDistAudioProcessorEditor::resized()
     optionsPanelBounds = controlsArea.removeFromBottom (ui (156));
     controlsArea.removeFromBottom (gap);
 
-    const auto availableGroupWidth = controlsArea.getWidth() - 4 * gap;
-    const auto exponentialLogWidth = ui (550);
-    const auto remainingGroupWidth = availableGroupWidth - exponentialLogWidth;
-    const auto linearWidth = remainingGroupWidth / 3;
-    const auto polynomialWidth = remainingGroupWidth - 2 * linearWidth;
-    groups[0].setBounds (controlsArea.removeFromLeft (linearWidth));
+    constexpr auto stageColumnsRightInset = 16;
+    const auto availableGroupWidth = controlsArea.getWidth() - 3 * gap
+        - stageColumnsRightInset;
+    constexpr std::array<int, 4> defaultStageColumnWidths { 266, 289, 238, 257 };
+    const auto extraWidth = availableGroupWidth
+        - std::accumulate (defaultStageColumnWidths.begin(), defaultStageColumnWidths.end(), 0);
+    const auto evenExtraWidth = extraWidth / static_cast<int> (defaultStageColumnWidths.size());
+    const auto remainingExtraWidth = extraWidth % static_cast<int> (defaultStageColumnWidths.size());
+    std::array<int, 4> stageColumnWidths {};
+    for (size_t i = 0; i < stageColumnWidths.size(); ++i)
+    {
+        const auto remainderAdjustment = static_cast<int> (i)
+            < std::abs (remainingExtraWidth)
+                ? (remainingExtraWidth > 0 ? 1 : -1) : 0;
+        stageColumnWidths[i] = defaultStageColumnWidths[i]
+            + evenExtraWidth + remainderAdjustment;
+    }
+
+    groups[0].setBounds (controlsArea.removeFromLeft (stageColumnWidths[0]));
     controlsArea.removeFromLeft (gap);
-    groups[1].setBounds (controlsArea.removeFromLeft (exponentialLogWidth));
+    groups[1].setBounds (controlsArea.removeFromLeft (stageColumnWidths[1]));
     controlsArea.removeFromLeft (gap);
-    groups[2].setBounds (controlsArea.removeFromLeft (polynomialWidth));
+    groups[2].setBounds (controlsArea.removeFromLeft (stageColumnWidths[2]));
     controlsArea.removeFromLeft (gap);
+    auto rightColumn = controlsArea.removeFromLeft (stageColumnWidths[3]);
+    jassert (controlsArea.getWidth() == stageColumnsRightInset);
     const auto stackedGap = ui (6);
-    const auto stackedHeight = (controlsArea.getHeight() - stackedGap) / 2;
-    groups[3].setBounds (controlsArea.removeFromTop (stackedHeight));
-    controlsArea.removeFromTop (stackedGap);
-    groups[4].setBounds (controlsArea);
+    const auto stackedHeight = (rightColumn.getHeight() - stackedGap) / 2;
+    groups[3].setBounds (rightColumn.removeFromTop (stackedHeight));
+    rightColumn.removeFromTop (stackedGap);
+    groups[4].setBounds (rightColumn);
 
     auto amountArea = amountPanelBounds.reduced (ui (22), ui (13));
     amountLabel.setBounds (amountArea.removeFromLeft (ui (142)));
@@ -968,7 +1033,7 @@ void PkDistAudioProcessorEditor::resized()
         const auto section = sectionForSlider (i);
         const auto labelTextWidth = juce::GlyphArrangement::getStringWidth (
             parameterLabels[i].getFont(), parameterLabels[i].getText());
-        const auto labelWidth = juce::roundToInt (labelTextWidth) + ui (8);
+        const auto labelWidth = static_cast<int> (std::ceil (labelTextWidth)) + 1;
         if (section == 1 && (i == 10 || i == 11))
             reversalLabelWidths[section] = juce::jmax (reversalLabelWidths[section], labelWidth);
         else
@@ -985,11 +1050,14 @@ void PkDistAudioProcessorEditor::resized()
                 valueLabels[i].getFont(), "100% Log");
         widestValueWidth = std::max (widestValueWidth,
             juce::GlyphArrangement::getStringWidth (valueLabels[i].getFont(), valueLabels[i].getText()));
-        const auto valueWidth = juce::roundToInt (widestValueWidth) + ui (8);
+        // Keep one pixel for display rounding and the TextEditor border used while editing.
+        constexpr auto editableTextHorizontalPadding = 4;
+        const auto valueWidth = static_cast<int> (std::ceil (widestValueWidth))
+            + 1 + editableTextHorizontalPadding;
         sectionValueWidths[section] = juce::jmax (sectionValueWidths[section], valueWidth);
     }
 
-    auto linearRows = groups[0].getBounds().reduced (ui (18), 0);
+    auto linearRows = groups[0].getBounds().reduced (ui (6), 0);
     linearRows.removeFromTop (ui (30));
     linearRows.removeFromBottom (ui (38));
     const auto linearRowHeight = linearRows.getHeight() / static_cast<int> (linearSliders.size());
@@ -997,24 +1065,39 @@ void PkDistAudioProcessorEditor::resized()
     {
         auto width = 0;
         for (const auto& label : linearLabels)
-            width = juce::jmax (width, juce::roundToInt (
-                juce::GlyphArrangement::getStringWidth (label.getFont(), label.getText())) + ui (8));
+            width = juce::jmax (width, static_cast<int> (std::ceil (
+                juce::GlyphArrangement::getStringWidth (label.getFont(), label.getText()))) + 1);
         return width;
     }();
-    const auto linearValueWidth = juce::roundToInt (
-        juce::GlyphArrangement::getStringWidth (linearValueLabels[0].getFont(), "-1.000")) + ui (8);
+    constexpr auto editableTextHorizontalPadding = 4;
+    const auto linearValueWidth = static_cast<int> (std::ceil (
+        juce::GlyphArrangement::getStringWidth (linearValueLabels[0].getFont(), "-1.000")))
+        + 1 + editableTextHorizontalPadding;
+    const auto sectionInset = ui (6);
+    const auto columnGap = ui (2);
+    auto commonStageTrackWidth = linearRows.getWidth() - linearLabelWidth
+        - linearValueWidth - 2 * columnGap;
+    for (size_t section = 1; section < groups.size(); ++section)
+    {
+        const auto rowWidth = groups[section].getWidth() - 2 * sectionInset;
+        commonStageTrackWidth = juce::jmin (commonStageTrackWidth,
+            rowWidth - sectionLabelWidths[section] - sectionValueWidths[section]
+                - 2 * columnGap);
+    }
+    // Keep a four-pixel trailing margin in the limiting Linear column, yielding the
+    // approved 141-pixel component (130.8-pixel visible track).
+    commonStageTrackWidth = juce::jmax (0, commonStageTrackWidth - ui (6));
     for (size_t i = 0; i < linearSliders.size(); ++i)
     {
         auto row = linearRows.withY (linearRows.getY() + static_cast<int> (i) * linearRowHeight)
                              .withHeight (linearRowHeight);
-        const auto columnGap = ui (8);
-        const auto sliderX = row.getX() + linearLabelWidth + columnGap;
-        const auto valueX = row.getRight() - linearValueWidth;
-        const auto sliderWidth = juce::jmax (0, valueX - columnGap - sliderX);
-        linearLabels[i].setBounds (row.getX(), row.getY(), linearLabelWidth, row.getHeight());
+        const auto controlX = row.getX();
+        const auto sliderX = controlX + linearLabelWidth + columnGap;
+        const auto valueX = sliderX + commonStageTrackWidth + columnGap;
+        linearLabels[i].setBounds (controlX, row.getY(), linearLabelWidth, row.getHeight());
         linearValueLabels[i].setBounds (valueX, row.getY(), linearValueWidth, row.getHeight());
         const auto verticalInset = juce::jmax (ui (2), row.getHeight() / 4);
-        linearSliders[i].setBounds (sliderX, row.getY() + verticalInset, sliderWidth,
+        linearSliders[i].setBounds (sliderX, row.getY() + verticalInset, commonStageTrackWidth,
                                     juce::jmax (0, row.getHeight() - 2 * verticalInset));
     }
 
@@ -1023,7 +1106,7 @@ void PkDistAudioProcessorEditor::resized()
         const auto groupIndex = sectionForSlider (i);
         const auto firstIndex = groupIndex == 2 ? 0 : (groupIndex == 3 ? 5 : (groupIndex == 1 ? 8 : 13));
         const auto itemCount = groupIndex == 2 ? 5 : (groupIndex == 3 ? 3 : (groupIndex == 1 ? 5 : 2));
-        auto rows = groups[groupIndex].getBounds().reduced (ui (18), 0);
+        auto rows = groups[groupIndex].getBounds().reduced (sectionInset, 0);
         rows.removeFromTop (ui (28));
         rows.removeFromBottom (ui (38));
         const auto rowHeight = rows.getHeight() / itemCount;
@@ -1036,11 +1119,17 @@ void PkDistAudioProcessorEditor::resized()
         const auto labelWidth = isReversal
             ? reversalLabelWidths[groupIndex] : sectionLabelWidths[groupIndex];
         const auto valueWidth = sectionValueWidths[groupIndex];
-        const auto columnGap = ui (8);
         const auto labelX = row.getX() + labelIndent;
-        const auto sliderX = labelX + labelWidth + columnGap;
-        const auto valueX = row.getRight() - valueWidth;
-        const auto sliderWidth = juce::jmax (0, valueX - columnGap - sliderX);
+        const auto normalSliderX = row.getX() + sectionLabelWidths[groupIndex] + columnGap;
+        const auto valueX = normalSliderX + commonStageTrackWidth + columnGap;
+        const auto reversalTrackIndent = ui (12);
+        const auto sliderX = isReversal
+            ? juce::jmax (labelX + labelWidth + columnGap,
+                          normalSliderX + reversalTrackIndent)
+            : normalSliderX;
+        const auto sliderWidth = isReversal
+            ? juce::jmax (0, normalSliderX + commonStageTrackWidth - sliderX)
+            : commonStageTrackWidth;
         parameterLabels[i].setBounds (labelX, row.getY(), labelWidth, row.getHeight());
         valueLabels[i].setBounds (valueX, row.getY(), valueWidth, row.getHeight());
         const auto verticalInset = groupIndex == 1
@@ -1082,6 +1171,7 @@ void PkDistAudioProcessorEditor::resized()
     const auto sectionButtonHeight = ui (30);
     const auto sectionButtonGap = ui (4);
     const auto sectionButtonInset = ui (5);
+    const auto activeStageWidth = ui (130);
     for (size_t i = 0; i < sectionRandomizeButtons.size(); ++i)
     {
         const auto group = groups[i].getBounds();
@@ -1092,27 +1182,30 @@ void PkDistAudioProcessorEditor::resized()
             sectionButtonWidth, sectionButtonHeight);
         sectionRandomizeButtons[i].setBounds (
             randomizeX, rowY, sectionButtonWidth, sectionButtonHeight);
+        activeStageToggles[i].setBounds (
+            group.getX() + ui (10),
+            rowY, activeStageWidth, sectionButtonHeight);
     }
 
-    const auto globalButtonWidth = ui (150);
-    const auto globalButtonHeight = ui (42);
+    const auto globalButtonWidth = ui (210);
+    const auto globalButtonHeight = sectionButtonHeight;
     const auto globalButtonGap = ui (6);
     const auto globalButtonsWidth = 2 * globalButtonWidth + globalButtonGap;
     const auto globalButtonsX = optionsArea.getCentreX() - globalButtonsWidth / 2;
-    const auto globalButtonsY = optionsArea.getY() + ui (3);
+    const auto globalButtonsY = toggleY + sectionButtonHeight + ui (7);
 
     const auto compansionClusterWidth = ui (440);
     const auto compansionClusterX = optionsArea.getRight() - compansionClusterWidth;
     const auto compansionLabelWidth = ui (180);
     const auto compansionValueWidth = ui (82);
     const auto compansionColumnGap = ui (6);
-    compansionHeading.setBounds (compansionClusterX, optionsArea.getY(),
+    compansionHeading.setBounds (compansionClusterX, optionsArea.getY() + ui (1),
                                  compansionClusterWidth, ui (20));
     for (size_t i = 0; i < compansionSliders.size(); ++i)
     {
         auto row = juce::Rectangle<int> (
-            compansionClusterX, optionsArea.getY() + ui (23) + static_cast<int> (i) * ui (30),
-            compansionClusterWidth, ui (27));
+            compansionClusterX, optionsArea.getY() + ui (28) + static_cast<int> (i) * ui (28),
+            compansionClusterWidth, ui (25));
         compansionLabels[i].setBounds (row.removeFromLeft (compansionLabelWidth));
         row.removeFromLeft (compansionColumnGap);
         compansionValueLabels[i].setBounds (row.removeFromRight (compansionValueWidth));
@@ -1124,11 +1217,22 @@ void PkDistAudioProcessorEditor::resized()
                            globalButtonWidth, globalButtonHeight);
     randomizeButton.setBounds (globalButtonsX + globalButtonWidth + globalButtonGap,
                                globalButtonsY, globalButtonWidth, globalButtonHeight);
-    const auto sequenceY = globalButtonsY + globalButtonHeight + ui (7);
-    sequenceLabel.setBounds (globalButtonsX, sequenceY, ui (112), ui (30));
-    sequenceEditor.setBounds (globalButtonsX + ui (116), sequenceY, ui (92), ui (30));
-    randomizeSequenceButton.setBounds (globalButtonsX + ui (214), sequenceY,
-                                       ui (96), ui (30));
+    const auto sequenceLabelWidth = ui (110);
+    const auto sequenceEditorWidth = ui (84);
+    const auto resetOrderWidth = ui (100);
+    const auto randomOrderWidth = ui (100);
+    const auto sequenceGap = ui (5);
+    const auto sequenceControlsWidth = sequenceLabelWidth + sequenceEditorWidth
+        + resetOrderWidth + randomOrderWidth + 3 * sequenceGap;
+    auto sequenceX = optionsArea.getCentreX() - sequenceControlsWidth / 2;
+    sequenceLabel.setBounds (sequenceX, toggleY, sequenceLabelWidth, sectionButtonHeight);
+    sequenceX += sequenceLabelWidth + sequenceGap;
+    sequenceEditor.setBounds (sequenceX, toggleY, sequenceEditorWidth, sectionButtonHeight);
+    sequenceX += sequenceEditorWidth + sequenceGap;
+    resetSequenceButton.setBounds (sequenceX, toggleY, resetOrderWidth, sectionButtonHeight);
+    sequenceX += resetOrderWidth + sequenceGap;
+    randomizeSequenceButton.setBounds (sequenceX, toggleY, randomOrderWidth,
+                                       sectionButtonHeight);
 }
 
 void PkDistAudioProcessorEditor::commitStageSequence()

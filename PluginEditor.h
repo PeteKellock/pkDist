@@ -222,12 +222,14 @@ private:
         juce::TextButton { "Reset" }, juce::TextButton { "Reset" },
         juce::TextButton { "Reset" }
     };
-    juce::TextButton resetButton { "Reset All" };
-    juce::TextButton randomizeButton { "Randomize All" };
+    std::array<juce::ToggleButton, 5> activeStageToggles;
+    juce::TextButton resetButton { "Reset All Stages" };
+    juce::TextButton randomizeButton { "Randomize All Stages" };
     juce::Label sequenceLabel;
     juce::TextEditor sequenceEditor;
     StageSequenceInputFilter sequenceInputFilter;
-    juce::TextButton randomizeSequenceButton { "Rand Seq" };
+    juce::TextButton resetSequenceButton { "Reset Order" };
+    juce::TextButton randomizeSequenceButton { "Rand Order" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 15> sliderAttachments;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> rmsAttachment;

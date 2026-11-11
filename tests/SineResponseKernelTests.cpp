@@ -101,6 +101,7 @@ void configureParameters (PkDistAudioProcessor& processor, bool oversampling)
     auto order = defaultTransferCurveStageOrder;
     parseTransferCurveStageOrder ("CSPEL", order);
     processor.setTransferCurveStageOrder (order);
+    processor.setActiveStage (static_cast<size_t> (TransferCurveStage::sinusoid), false);
 }
 
 std::array<float, pointCount> renderLive (bool oversampling)
@@ -226,6 +227,7 @@ int main()
         requestCurve.normalizeTC = true;
         requestCurve.normalizeEveryStage = true;
         parseTransferCurveStageOrder ("CSPEL", requestCurve.stageOrder);
+        requestCurve.activeStages[static_cast<size_t> (TransferCurveStage::sinusoid)] = false;
         offRequest.preparedCurve = prepareTransferCurve (requestCurve, 1);
         offRequest.amount = 0.68f;
         offRequest.dcMix = 1.0f;

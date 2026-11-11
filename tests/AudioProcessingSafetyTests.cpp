@@ -167,7 +167,8 @@ int main()
     linearSnapshot = processor.getTransferCurveParameters();
     auto persistedOrder = defaultTransferCurveStageOrder;
     if (! parseTransferCurveStageOrder ("CSPEL", persistedOrder)
-        || ! processor.setTransferCurveStageOrder (persistedOrder))
+        || ! processor.setTransferCurveStageOrder (persistedOrder)
+        || ! processor.setActiveStage (static_cast<size_t> (TransferCurveStage::sinusoid), false))
         return 80;
     juce::MemoryBlock savedState;
     processor.getStateInformation (savedState);
@@ -187,6 +188,8 @@ int main()
     }
     if (restored.stageOrder != persistedOrder)
         return 81;
+    if (restored.activeStages[static_cast<size_t> (TransferCurveStage::sinusoid)])
+        return 87;
     PkDistAudioProcessor oldStateTarget;
     PkDistAudioProcessor oldStateSource;
     auto oldTree = oldStateSource.parameters.copyState();
@@ -196,9 +199,11 @@ int main()
     juce::MemoryBlock oldBinary;
     juce::AudioProcessor::copyXmlToBinary (*oldXml, oldBinary);
     oldStateTarget.setTransferCurveStageOrder (persistedOrder);
+    oldStateTarget.setActiveStage (static_cast<size_t> (TransferCurveStage::linear), false);
     oldStateTarget.setStateInformation (oldBinary.getData(),
                                         static_cast<int> (oldBinary.getSize()));
-    if (oldStateTarget.getTransferCurveStageOrder() != defaultTransferCurveStageOrder)
+    if (oldStateTarget.getTransferCurveStageOrder() != defaultTransferCurveStageOrder
+        || oldStateTarget.getActiveStages() != std::array<bool, 5> { true, true, true, true, true })
         return 83;
 
     processor.parameters.getParameter ("rmsNormalize")->setValueNotifyingHost (1.0f);
@@ -363,6 +368,31 @@ int main()
                 return slider;
         return nullptr;
     };
+    {
+        constexpr std::array<const char*, 4> stageSectionNames
+            { "Linear", "Exponential/Log", "Polynomial", "Sinusoid" };
+        constexpr std::array<int, 4> expectedX { 12, 288, 587, 835 };
+        constexpr std::array<int, 4> expectedWidths { 266, 289, 238, 257 };
+        for (size_t i = 0; i < stageSectionNames.size(); ++i)
+        {
+            const auto* group = findGroup (stageSectionNames[i]);
+            if (group == nullptr || group->getX() != expectedX[i]
+                || group->getWidth() != expectedWidths[i])
+            {
+                std::cerr << "Unexpected default stage bounds for " << stageSectionNames[i]
+                          << ": x=" << (group != nullptr ? group->getX() : -1)
+                          << ", width=" << (group != nullptr ? group->getWidth() : -1) << '\n';
+                return 99;
+            }
+        }
+        const auto* defaultTrack = findSlider ("linearPosition");
+        if (defaultTrack == nullptr || defaultTrack->getWidth() != 141)
+        {
+            std::cerr << "Unexpected default stage track width: "
+                      << (defaultTrack != nullptr ? defaultTrack->getWidth() : -1) << '\n';
+            return 100;
+        }
+    }
     const auto findNamedButton = [&editor] (const juce::String& name) -> juce::TextButton*
     {
         for (auto index = 0; index < editor->getNumChildComponents(); ++index)
@@ -379,6 +409,45 @@ int main()
                 return toggle;
         return nullptr;
     };
+    const auto findActiveToggle = [&editor] (const juce::String& name) -> juce::ToggleButton*
+    {
+        for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+            if (auto* toggle = dynamic_cast<juce::ToggleButton*> (editor->getChildComponent (index));
+                toggle != nullptr && toggle->getName() == name)
+                return toggle;
+        return nullptr;
+    };
+    auto* depthParameter = dynamic_cast<juce::RangedAudioParameter*> (
+        uiProcessor.parameters.getParameter ("depth"));
+    auto* depthSlider = findSlider ("depth");
+    auto* depthValue = findEditableValue ("depth");
+    if (depthParameter == nullptr || depthSlider == nullptr || depthValue == nullptr
+        || std::abs (depthParameter->getNormalisableRange().convertFrom0to1 (0.5f) - 0.25f)
+            > 1.0e-6f
+        || depthParameter->getNormalisableRange().start != 0.0f
+        || depthParameter->getNormalisableRange().end != 1.0f)
+        return 89;
+    depthSlider->setValue (0.25, juce::sendNotificationSync);
+    if (std::abs (depthSlider->getNormalisableRange().convertTo0to1 (depthSlider->getValue())
+                  - 0.5) > 1.0e-6
+        || std::abs (uiProcessor.getTransferCurveParameters().depth - 0.25) > 1.0e-6
+        || depthValue->getText() != "0.25")
+        return 90;
+    depthValue->showEditor();
+    if (auto* depthEditor = depthValue->getCurrentTextEditor())
+    {
+        depthEditor->setText ("0.25", false);
+        depthValue->applyCurrentEntryAndContinueEditing();
+    }
+    else
+        return 91;
+    if (std::abs (uiProcessor.getTransferCurveParameters().depth - 0.25) > 1.0e-6
+        || std::abs (depthSlider->getNormalisableRange().convertTo0to1 (depthSlider->getValue())
+                     - 0.5) > 1.0e-6)
+        return 92;
+    depthValue->cancelCurrentEntryAndClose();
+    depthParameter->setValueNotifyingHost (depthParameter->convertTo0to1 (0.0f));
+
     const auto hasOptionsLayout = [&]
     {
         auto* oversampling = findToggle ("Oversampling 4x");
@@ -388,6 +457,7 @@ int main()
         auto* dc = findToggle ("Remove DC");
         auto* reset = findNamedButton ("resetAll");
         auto* randomize = findNamedButton ("randomizeAll");
+        auto* resetOrder = findNamedButton ("resetSequence");
         auto* randomizeSequence = findNamedButton ("randomizeSequence");
         juce::TextEditor* sequenceEditor = nullptr;
         juce::Label* sequenceLabel = nullptr;
@@ -417,15 +487,19 @@ int main()
                 dspLoad = label;
         if (oversampling == nullptr || finalTC == nullptr || stageTC == nullptr
             || rms == nullptr || dc == nullptr || dspLoad == nullptr || reset == nullptr
-            || randomize == nullptr || randomizeSequence == nullptr
+            || randomize == nullptr || resetOrder == nullptr || randomizeSequence == nullptr
             || sequenceEditor == nullptr || sequenceLabel == nullptr
             || compansionHeading == nullptr
-            || reset->getButtonText() != "Reset All"
-            || randomize->getButtonText() != "Randomize All"
+            || reset->getButtonText() != "Reset All Stages"
+            || randomize->getButtonText() != "Randomize All Stages"
             || std::any_of (compansionSliders.begin(), compansionSliders.end(),
                             [] (const auto* slider) { return slider == nullptr; }))
+        {
             return false;
+        }
         const auto buttonPair = reset->getBounds().getUnion (randomize->getBounds());
+        const auto sequenceControls = sequenceLabel->getBounds().getUnion (
+            randomizeSequence->getBounds());
         const auto resetFont = reset->getLookAndFeel().getTextButtonFont (*reset, reset->getHeight());
         const auto randomizeFont = randomize->getLookAndFeel().getTextButtonFont (
             *randomize, randomize->getHeight());
@@ -446,11 +520,16 @@ int main()
             && ! randomize->getBounds().intersects (stageTC->getBounds())
             && ! randomize->getBounds().intersects (rms->getBounds())
             && ! randomize->getBounds().intersects (dc->getBounds())
+            && ! resetOrder->getBounds().intersects (randomizeSequence->getBounds())
             && ! sequenceLabel->getBounds().intersects (sequenceEditor->getBounds())
             && ! sequenceEditor->getBounds().intersects (randomizeSequence->getBounds())
             && ! sequenceLabel->getBounds().intersects (buttonPair)
             && ! sequenceEditor->getBounds().intersects (buttonPair)
             && ! randomizeSequence->getBounds().intersects (buttonPair)
+            && ! reset->getBounds().intersects (sequenceLabel->getBounds())
+            && ! reset->getBounds().intersects (sequenceEditor->getBounds())
+            && ! reset->getBounds().intersects (resetOrder->getBounds())
+            && ! reset->getBounds().intersects (randomizeSequence->getBounds())
             && ! sequenceLabel->getBounds().intersects (oversampling->getBounds())
             && ! sequenceLabel->getBounds().intersects (finalTC->getBounds())
             && ! sequenceLabel->getBounds().intersects (rms->getBounds())
@@ -465,22 +544,115 @@ int main()
             && rms->getRight() <= dc->getX()
             && reset->getY() == randomize->getY()
             && reset->getRight() <= randomize->getX()
-            && std::abs (buttonPair.getCentreX() - editor->getWidth() / 2) <= 4
-            && reset->getY() >= oversampling->getY()
-            && reset->getBottom() <= rms->getBottom()
+            && sequenceLabel->getY() == dspLoad->getY()
+            && sequenceLabel->getRight() <= sequenceEditor->getX()
+            && sequenceEditor->getRight() <= resetOrder->getX()
+            && resetOrder->getRight() <= randomizeSequence->getX()
+            && randomize->getRight() <= editor->getWidth()
+            && reset->getHeight() == findNamedButton ("resetLinear")->getHeight()
+            && randomize->getHeight() == findNamedButton ("randomizeLinear")->getHeight()
+            && reset->getY() > sequenceEditor->getBottom()
+            && buttonPair.getCentreX() == sequenceControls.getCentreX()
+            && compansionHeading->getBottom() <= compansionSliders[0]->getY()
             && buttonsAvoidOptions))
+        {
             return false;
+        }
         if (! editor->getLocalBounds().contains (sequenceLabel->getBounds())
             || ! editor->getLocalBounds().contains (sequenceEditor->getBounds())
             || ! editor->getLocalBounds().contains (randomizeSequence->getBounds())
-            || sequenceLabel->getText() != "TC Sequence"
-            || randomizeSequence->getButtonText() != "Rand Seq"
+            || sequenceLabel->getText() != "Stage Order"
+            || resetOrder->getButtonText() != "Reset Order"
+            || randomizeSequence->getButtonText() != "Rand Order"
+            || resetOrder->getY() != dspLoad->getY()
+            || randomizeSequence->getY() != dspLoad->getY()
+            || resetOrder->getWidth() < juce::GlyphArrangement::getStringWidth (
+                resetOrder->getLookAndFeel().getTextButtonFont (*resetOrder, resetOrder->getHeight()),
+                resetOrder->getButtonText()) + 4.0f
+            || randomizeSequence->getWidth() < juce::GlyphArrangement::getStringWidth (
+                randomizeSequence->getLookAndFeel().getTextButtonFont (
+                    *randomizeSequence, randomizeSequence->getHeight()),
+                randomizeSequence->getButtonText()) + 4.0f
             || sequenceLabel->getBounds().intersects (compansionHeading->getBounds()))
+        {
             return false;
+        }
         for (const auto* slider : compansionSliders)
             if (sequenceEditor->getBounds().intersects (slider->getBounds())
                 || randomizeSequence->getBounds().intersects (slider->getBounds()))
+            {
                 return false;
+            }
+
+        constexpr std::array<const char*, 17> standardTrackIDs {
+            "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation",
+            "singleCurve", "splitCurve", "expLogMix",
+            "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase",
+            "clipAmount", "threshold" };
+        constexpr std::array<const char*, 17> standardTrackLabels {
+            "Position", "Deviation", "# of Segments", "Max Deviation",
+            "Single Curve", "Split Curve", "Exponential/Log",
+            "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order",
+            "Depth", "Frequency", "Phase (deg)", "Clip Amount", "Clip Threshold" };
+        constexpr std::array<const char*, 17> widestDisplayedValues {
+            "0.999", "-1.000", "8", "1.000",
+            "-20.00", "-20.00", "100% Log",
+            "-1.00", "-1.00", "-1.00", "-1.00", "-1.00",
+            "1.00", "100.00", "180", "1.00", "1.00" };
+        constexpr std::array<const char*, 5> trackSectionNames {
+            "Linear", "Exponential/Log", "Polynomial", "Sinusoid", "Clipping" };
+        const auto* firstStandardTrack = findSlider (standardTrackIDs[0]);
+        if (firstStandardTrack == nullptr)
+        {
+            return false;
+        }
+        const auto commonVisibleTrackWidth = firstStandardTrack->getWidth() - 10.2f;
+        for (size_t i = 0; i < standardTrackIDs.size(); ++i)
+        {
+            const auto* track = findSlider (standardTrackIDs[i]);
+            auto* value = findEditableValue (standardTrackIDs[i]);
+            juce::Label* label = nullptr;
+            for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+                if (auto* candidate = dynamic_cast<juce::Label*> (
+                        editor->getChildComponent (index));
+                    candidate != nullptr && candidate->getText() == standardTrackLabels[i])
+                    label = candidate;
+            const auto section = i < 4 ? size_t { 0 }
+                : (i < 7 ? size_t { 1 } : (i < 12 ? size_t { 2 }
+                : (i < 15 ? size_t { 3 } : size_t { 4 })));
+            auto* group = findGroup (trackSectionNames[section]);
+            if (track == nullptr || value == nullptr || label == nullptr
+                || group == nullptr
+                || track->getWidth() != firstStandardTrack->getWidth()
+                || std::abs (static_cast<float> (track->getWidth()) - 10.2f
+                             - commonVisibleTrackWidth) > 0.01f
+                || track->getX() - label->getRight() != 1
+                || value->getX() - track->getRight() != 1
+                || label->getX() != group->getX() + 4
+                || value->getRight() > group->getRight() - 4
+                || juce::GlyphArrangement::getStringWidth (
+                       value->getFont(), widestDisplayedValues[i])
+                    > static_cast<float> (value->getWidth() - 4)
+                || label->getRight() >= track->getX()
+                || track->getRight() >= value->getX())
+            {
+                return false;
+            }
+        }
+        const auto* standardExponentialTrack = findSlider ("singleCurve");
+        const auto* upperReversalTrack = findSlider ("upperHalfReversal");
+        const auto* lowerReversalTrack = findSlider ("lowerHalfReversal");
+        if (standardExponentialTrack == nullptr || upperReversalTrack == nullptr
+            || lowerReversalTrack == nullptr
+            || upperReversalTrack->getX() <= standardExponentialTrack->getX()
+            || lowerReversalTrack->getX() <= standardExponentialTrack->getX()
+            || upperReversalTrack->getRight() != standardExponentialTrack->getRight()
+            || lowerReversalTrack->getRight() != standardExponentialTrack->getRight()
+            || upperReversalTrack->getWidth() >= standardExponentialTrack->getWidth()
+            || lowerReversalTrack->getWidth() >= standardExponentialTrack->getWidth())
+        {
+            return false;
+        }
 
         constexpr std::array<const char*, 3> compansionIDs
             { "levelIndependence", "compansionAttackMs", "compansionReleaseMs" };
@@ -490,7 +662,9 @@ int main()
             || juce::GlyphArrangement::getStringWidth (
                    compansionHeading->getFont(), compansionHeading->getText())
                 > static_cast<float> (compansionHeading->getWidth()))
+        {
             return false;
+        }
         auto* referenceSliderLabel = static_cast<juce::Label*> (findEditableValue ("a1"));
         juce::Label* referenceParameterLabel = nullptr;
         for (auto index = 0; index < editor->getNumChildComponents(); ++index)
@@ -499,7 +673,9 @@ int main()
                 candidate != nullptr && candidate->getText() == "1st Order")
                 referenceParameterLabel = candidate;
         if (referenceSliderLabel == nullptr || referenceParameterLabel == nullptr)
+        {
             return false;
+        }
         for (size_t i = 0; i < compansionSliders.size(); ++i)
         {
             auto* value = findEditableValue (compansionIDs[i]);
@@ -511,7 +687,6 @@ int main()
                     label = candidate;
             if (value == nullptr || label == nullptr
                 || (i == 0 && compansionHeading->getX() != label->getX())
-                || compansionSliders[i]->getX() < buttonPair.getRight()
                 || compansionSliders[i]->getBounds().intersects (buttonPair)
                 || label->getBounds().intersects (buttonPair)
                 || value->getBounds().intersects (buttonPair)
@@ -527,8 +702,11 @@ int main()
                              - referenceParameterLabel->getFont().getHeight()) > 0.01f
                 || std::abs (value->getFont().getHeight()
                              - referenceSliderLabel->getFont().getHeight()) > 0.01f
-                || (i > 0 && compansionSliders[i]->getY() <= compansionSliders[i - 1]->getY()))
+                || (i > 0 && compansionSliders[i]->getY()
+                    < compansionSliders[i - 1]->getBottom() + 1))
+            {
                 return false;
+            }
             if (compansionSliders[i]->getWidth()
                     < 0.37f * static_cast<float> (compansionHeading->getWidth())
                 || (i > 0
@@ -547,6 +725,37 @@ int main()
         std::cerr << "Options labels or three-row layout are incorrect.\n";
         return 63;
     }
+    auto* resetOrderButton = findNamedButton ("resetSequence");
+    auto* randOrderButton = findNamedButton ("randomizeSequence");
+    auto testOrder = defaultTransferCurveStageOrder;
+    parseTransferCurveStageOrder ("CSPEL", testOrder);
+    const auto activeBeforeOrderButtons = uiProcessor.getActiveStages();
+    const auto depthBeforeOrderButtons = uiProcessor.parameters.getRawParameterValue (
+        "depth")->load();
+    uiProcessor.setTransferCurveStageOrder (testOrder);
+    if (resetOrderButton == nullptr || randOrderButton == nullptr)
+        return 93;
+    resetOrderButton->onClick();
+    if (uiProcessor.getTransferCurveStageOrder() != defaultTransferCurveStageOrder
+        || uiProcessor.getActiveStages() != activeBeforeOrderButtons
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("depth")->load()
+                     - depthBeforeOrderButtons) > 1.0e-7f)
+        return 94;
+    randOrderButton->onClick();
+    if (! isValidTransferCurveStageOrder (uiProcessor.getTransferCurveStageOrder())
+        || uiProcessor.getActiveStages() != activeBeforeOrderButtons
+        || std::abs (uiProcessor.parameters.getRawParameterValue ("depth")->load()
+                     - depthBeforeOrderButtons) > 1.0e-7f)
+        return 95;
+    auto* polynomialActive = findActiveToggle ("activeStagePolynomial");
+    if (polynomialActive == nullptr || ! polynomialActive->getToggleState())
+        return 96;
+    polynomialActive->setToggleState (false, juce::sendNotificationSync);
+    if (uiProcessor.getActiveStages()[static_cast<size_t> (TransferCurveStage::polynomial)])
+        return 97;
+    polynomialActive->setToggleState (true, juce::sendNotificationSync);
+    if (! uiProcessor.getActiveStages()[static_cast<size_t> (TransferCurveStage::polynomial)])
+        return 98;
     editor->setSize (editor->getWidth() + 100, editor->getHeight());
     if (! hasOptionsLayout())
     {
@@ -969,6 +1178,9 @@ int main()
     constexpr std::array<const char*, 5> randomizeButtonNames
         { "randomizeLinear", "randomizeExponentialLog", "randomizePolynomial",
           "randomizeSinusoid", "randomizeClipping" };
+    constexpr std::array<const char*, 5> activeToggleNames
+        { "activeStageLinear", "activeStageExponentialLog", "activeStagePolynomial",
+          "activeStageSinusoid", "activeStageClipping" };
     constexpr std::array<std::array<const char*, 5>, 5> sectionLabels
         {{ { "Position", "Deviation", "# of Segments", "Max Deviation", nullptr },
            { "Single Curve", "Split Curve", "Upper Half Reversal", "Lower Half Reversal",
@@ -989,10 +1201,21 @@ int main()
             const auto* group = findGroup (sectionNames[section]);
             auto* reset = findNamedButton (resetButtonNames[section]);
             auto* randomize = findNamedButton (randomizeButtonNames[section]);
-            if (group == nullptr || reset == nullptr || randomize == nullptr
+            juce::ToggleButton* active = nullptr;
+            for (auto index = 0; index < editor->getNumChildComponents(); ++index)
+                if (auto* candidate = dynamic_cast<juce::ToggleButton*> (
+                        editor->getChildComponent (index));
+                    candidate != nullptr && candidate->getName() == activeToggleNames[section])
+                    active = candidate;
+            if (group == nullptr || reset == nullptr || randomize == nullptr || active == nullptr
                 || reset->getY() != randomize->getY()
+                || active->getButtonText() != "Active"
+                || ! active->getToggleState()
+                || active->getX() != group->getX() + 6
+                || active->getRight() > reset->getX()
                 || reset->getRight() > randomize->getX()
                 || ! group->getBounds().contains (reset->getBounds())
+                || ! group->getBounds().contains (active->getBounds())
                 || ! group->getBounds().contains (randomize->getBounds()))
                 return false;
 
@@ -1011,6 +1234,7 @@ int main()
                     continue;
                 auto* value = findEditableValue (parameterID);
                 if (value == nullptr || ! group->getBounds().contains (value->getBounds())
+                    || value->getBounds().intersects (active->getBounds())
                     || value->getBounds().intersects (reset->getBounds())
                     || value->getBounds().intersects (randomize->getBounds()))
                     return false;
@@ -1026,6 +1250,7 @@ int main()
                         parameterLabel = label;
                 if (parameterLabel == nullptr || ! group->getBounds().contains (
                         parameterLabel->getBounds())
+                    || parameterLabel->getBounds().intersects (active->getBounds())
                     || parameterLabel->getBounds().intersects (reset->getBounds())
                     || parameterLabel->getBounds().intersects (randomize->getBounds())
                     || juce::GlyphArrangement::getStringWidth (
@@ -1067,6 +1292,8 @@ int main()
             before[i] = uiProcessor.parameters.getRawParameterValue (allSliderIDs[i])->load();
         const auto normalizeTCBefore = uiProcessor.getTransferCurveParameters().normalizeTC;
         const auto normalizeStagesBefore = uiProcessor.getTransferCurveParameters().normalizeEveryStage;
+        const auto activeStagesBefore = uiProcessor.getActiveStages();
+        const auto stageOrderBefore = uiProcessor.getTransferCurveStageOrder();
         const std::array<float, 3> compansionBefore {
             uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load(),
             uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load(),
@@ -1088,6 +1315,8 @@ int main()
         const auto parameters = uiProcessor.getTransferCurveParameters();
         return changedInSection && parameters.normalizeTC == normalizeTCBefore
             && parameters.normalizeEveryStage == normalizeStagesBefore
+            && uiProcessor.getActiveStages() == activeStagesBefore
+            && uiProcessor.getTransferCurveStageOrder() == stageOrderBefore
             && std::abs (uiProcessor.parameters.getRawParameterValue ("levelIndependence")->load()
                          - compansionBefore[0]) < 1.0e-7f
             && std::abs (uiProcessor.parameters.getRawParameterValue ("compansionAttackMs")->load()
@@ -1140,6 +1369,8 @@ int main()
             beforeSettings[i] = uiProcessor.parameters.getRawParameterValue (
                 unrelatedSettingIDs[i])->load();
         const auto previousLinearMode = uiProcessor.getTransferCurveParameters().linearMode;
+        const auto activeBefore = uiProcessor.getActiveStages();
+        const auto orderBefore = uiProcessor.getTransferCurveStageOrder();
         auto* button = findNamedButton (buttonName);
         if (button == nullptr || button->getButtonText() != "Reset")
             return false;
@@ -1169,7 +1400,9 @@ int main()
         const auto expectedMode = resetsLinearMode ? LinearCurveMode::twoSegment : previousLinearMode;
         if (currentCurve.linearMode != expectedMode)
             std::cerr << buttonName << " changed the Linear mode.\n";
-        return currentCurve.linearMode == expectedMode;
+        return currentCurve.linearMode == expectedMode
+            && uiProcessor.getActiveStages() == activeBefore
+            && uiProcessor.getTransferCurveStageOrder() == orderBefore;
     };
     const auto linearResetWorks = sectionResetWorks ("resetLinear",
         { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" }, true);
@@ -1203,6 +1436,7 @@ int main()
     setHostFloat ("compansionReleaseMs", 321.123f);
     if (! uiProcessor.setTransferCurveStageOrder (persistedOrder))
         return 85;
+    uiProcessor.setActiveStage (static_cast<size_t> (TransferCurveStage::sinusoid), false);
     std::array<float, unrelatedSettingIDs.size()> settingsBeforeGlobalReset {};
     for (size_t i = 0; i < unrelatedSettingIDs.size(); ++i)
         settingsBeforeGlobalReset[i] = uiProcessor.parameters.getRawParameterValue (
@@ -1227,6 +1461,7 @@ int main()
         || ! resetCurve.normalizeTC || ! resetCurve.normalizeEveryStage
         || ! globalResetSlidersAtDefaults || ! globalResetPreservedSettings
         || uiProcessor.getTransferCurveStageOrder() != persistedOrder
+        || uiProcessor.getActiveStages()[static_cast<size_t> (TransferCurveStage::sinusoid)]
         || std::any_of (resetCurve.linearRandomFractions.begin(),
                         resetCurve.linearRandomFractions.end(), [] (double value) { return value != 0.0; }))
     {
@@ -1273,6 +1508,8 @@ int main()
             - settingsBeforeGlobalRandomize[i]) <= 1.0e-5f;
     if (uiProcessor.getTransferCurveStageOrder() != persistedOrder)
         return 86;
+    if (uiProcessor.getActiveStages()[static_cast<size_t> (TransferCurveStage::sinusoid)])
+        return 88;
     if (randomizedCurve.linearMode != LinearCurveMode::random
         || randomizedCurve.linearPosition < 0.001 || randomizedCurve.linearPosition > 0.999
         || randomizedCurve.linearDeviation < -1.0 || randomizedCurve.linearDeviation > 1.0

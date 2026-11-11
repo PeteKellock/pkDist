@@ -194,6 +194,25 @@ int main()
     if (! near (evaluateTransferCurve (q, polySinu), expectedSerial, 1.0e-12))
         return 44;
 
+    auto inactivePolynomial = identity;
+    inactivePolynomial.a1 = 0.0;
+    inactivePolynomial.normalizeEveryStage = true;
+    inactivePolynomial.activeStages[static_cast<size_t> (TransferCurveStage::polynomial)] = false;
+    const auto inactivePolynomialPrepared = prepareTransferCurve (inactivePolynomial, 11);
+    if (inactivePolynomialPrepared.stages[static_cast<size_t> (TransferCurveStage::polynomial)].scale != 1.0
+        || inactivePolynomialPrepared.stages[static_cast<size_t> (TransferCurveStage::polynomial)].offset != 0.0
+        || ! near (evaluateTransferCurve (0.37, inactivePolynomial), 0.37, 1.0e-12)
+        || ! near (evaluatePreparedTransferCurve (0.37, inactivePolynomialPrepared),
+                   0.37, 1.0e-12))
+        return 65;
+    auto allInactive = identity;
+    allInactive.activeStages.fill (false);
+    const auto allInactivePrepared = prepareTransferCurve (allInactive, 12);
+    if (! near (evaluateTransferCurve (-0.42, allInactive), -0.42, 1.0e-12)
+        || ! near (evaluatePreparedTransferCurve (-0.42, allInactivePrepared),
+                   -0.42, 1.0e-12))
+        return 66;
+
     auto cycles = identity;
     cycles.depth = 1.0;
     cycles.phaseDegrees = 0.0;

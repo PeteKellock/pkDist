@@ -51,6 +51,8 @@ public:
     TransferCurveParameters getTransferCurveParameters() const;
     TransferCurveStageOrder getTransferCurveStageOrder() const noexcept;
     bool setTransferCurveStageOrder (const TransferCurveStageOrder& order) noexcept;
+    std::array<bool, 5> getActiveStages() const noexcept;
+    bool setActiveStage (size_t stageIndex, bool active) noexcept;
     PreparedTransferCurve getPreparedTransferCurve() const noexcept;
     void setLinearCurveMode (LinearCurveMode mode) noexcept;
     void resetLinearRandomFractions() noexcept;
@@ -92,14 +94,15 @@ private:
     std::atomic<float>* compansionAttackParameter = nullptr;
     std::atomic<float>* compansionReleaseParameter = nullptr;
 
-    std::array<std::atomic<float>, 31> normalizationMailbox {};
+    std::array<std::atomic<float>, 36> normalizationMailbox {};
     std::atomic<bool> normalizationMailboxRmsEnabled { false };
     std::atomic<bool> normalizationMailboxLinearRandomMode { false };
     std::atomic<bool> normalizationMailboxTCEnabled { false };
     std::atomic<bool> normalizationMailboxEveryStageEnabled { false };
     std::atomic<uint64_t> mailboxSequence { 0 };
     std::atomic<uint32_t> stageOrderPacked { 0x4688u };
-    std::array<std::atomic<uint64_t>, 50> preparedMailbox {};
+    std::atomic<uint32_t> activeStagesMask { 0x1fu };
+    std::array<std::atomic<uint64_t>, 55> preparedMailbox {};
     std::atomic<uint64_t> preparedMailboxSequence { 0 };
     std::atomic<float> computedNormalizationGain { 1.0f };
     std::atomic<uint64_t> computedNormalizationSequence { 0 };

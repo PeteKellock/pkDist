@@ -127,6 +127,7 @@ constexpr std::array<double, 4> rmsReferenceAmplitudes { 0.25, 0.5, 0.75, 1.0 };
 struct TransferCurveParameters
 {
     TransferCurveStageOrder stageOrder = defaultTransferCurveStageOrder;
+    std::array<bool, 5> activeStages { true, true, true, true, true };
     LinearCurveMode linearMode = LinearCurveMode::twoSegment;
     double linearPosition = 0.5;
     double linearDeviation = 0.0;
@@ -335,6 +336,8 @@ inline double evaluateOrderedTransferCurveStages (double input,
     auto value = input;
     for (const auto stage : order)
     {
+        if (! p.activeStages[static_cast<size_t> (stage)])
+            continue;
         value = evaluateTransferCurveStage (stage, value, p);
         if (prepared != nullptr && p.normalizeEveryStage
             && stage >= TransferCurveStage::polynomial)
@@ -469,6 +472,8 @@ inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters
     std::function<double (double)> prefix = [] (double x) { return x; };
     for (const auto stage : validOrder)
     {
+        if (! p.activeStages[static_cast<size_t> (stage)])
+            continue;
         const auto stageOutput = [&] (double x)
         {
             return evaluateTransferCurveStage (stage, prefix (x), p);
