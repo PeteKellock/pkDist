@@ -1,6 +1,7 @@
 #include "PkDistDspKernel.h"
 
 #include <cstring>
+#include <limits>
 
 std::array<float, 15> PkDistDspKernel::getCurveValues (const TransferCurveParameters& p)
 {
@@ -528,9 +529,10 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
 double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
                                     const CompansionParameters& compansion,
                                     double sampleRate, bool oversamplingEnabled,
-                                    float dcMix)
+                                    float dcMix, double* requestedGainDb)
 {
-    constexpr auto maximumGain = 10.0;
+    constexpr auto minimumGainDb = -36.0;
+    constexpr auto maximumGainDb = 3.0;
     constexpr auto inverseUInt24Max = 1.0 / 16777215.0;
     constexpr auto blockSize = 256;
     const auto safeSampleRate = std::isfinite (sampleRate) ? juce::jmax (1.0, sampleRate) : 44100.0;
@@ -619,8 +621,24 @@ double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
     const auto dryRms = std::sqrt (dryEnergy / static_cast<double> (sampleCount));
     const auto wetRms = std::sqrt (wetEnergy / static_cast<double> (sampleCount));
     if (! std::isfinite (dryRms) || ! std::isfinite (wetRms) || dryRms <= 0.0)
+    {
+        if (requestedGainDb != nullptr)
+            *requestedGainDb = 0.0;
         return 1.0;
-    const auto safeWetRms = std::max (wetRms, dryRms / maximumGain);
-    const auto gain = dryRms / safeWetRms;
-    return std::isfinite (gain) ? std::clamp (gain, 0.0, maximumGain) : 1.0;
+    }
+
+    const auto safeWetRms = std::max (wetRms, std::numeric_limits<double>::min());
+    const auto gainDb = 20.0 * (std::log10 (dryRms) - std::log10 (safeWetRms));
+    if (! std::isfinite (gainDb))
+    {
+        if (requestedGainDb != nullptr)
+            *requestedGainDb = 0.0;
+        return 1.0;
+    }
+
+    if (requestedGainDb != nullptr)
+        *requestedGainDb = gainDb;
+    const auto limitedGainDb = std::clamp (gainDb, minimumGainDb, maximumGainDb);
+    const auto gain = std::pow (10.0, limitedGainDb / 20.0);
+    return std::isfinite (gain) ? gain : 1.0;
 }

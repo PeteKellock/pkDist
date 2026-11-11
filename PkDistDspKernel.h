@@ -103,4 +103,4 @@ private:
 double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
                                     const CompansionParameters& compansion,
                                     double sampleRate, bool oversamplingEnabled,
-                                    float dcMix);
+                                    float dcMix, double* requestedGainDb = nullptr);

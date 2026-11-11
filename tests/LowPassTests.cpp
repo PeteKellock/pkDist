@@ -56,6 +56,64 @@ double measureRms (int slope, double frequency, bool oversampling)
     return std::sqrt (energy / measuredSamples);
 }
 
+double measureWetMinusDryDb (const PreparedTransferCurve& prepared, double gain,
+                             double frequency, bool squareWave)
+{
+    constexpr auto inputAmplitude = 0.1;
+    constexpr auto warmup = 8192;
+    constexpr auto capture = 48000;
+    PkDistDspTargets targets;
+    targets.curve = prepared.parameters;
+    targets.preparedCurve = prepared;
+    targets.amount = 1.0f;
+    targets.normalizationGain = static_cast<float> (gain);
+
+    PkDistDspKernel kernel;
+    kernel.prepare (sampleRate, blockSize, 1, targets);
+    juce::AudioBuffer<float> buffer (1, blockSize);
+    auto drySum = 0.0;
+    auto wetSum = 0.0;
+    auto drySquares = 0.0;
+    auto wetSquares = 0.0;
+    auto inputIndex = int64_t { 0 };
+    for (auto offset = 0; offset < warmup + capture; offset += blockSize)
+    {
+        for (auto sample = 0; sample < blockSize; ++sample, ++inputIndex)
+        {
+            const auto phase = 2.0 * transferCurvePi * frequency
+                             * static_cast<double> (inputIndex) / sampleRate;
+            const auto input = squareWave
+                ? (std::sin (phase) >= 0.0 ? inputAmplitude : -inputAmplitude)
+                : inputAmplitude * std::sin (phase);
+            buffer.setSample (0, sample, static_cast<float> (input));
+        }
+        kernel.process (buffer, 1, targets);
+        if (offset >= warmup)
+        {
+            for (auto sample = 0; sample < blockSize; ++sample)
+            {
+                const auto inputIndexInCapture = offset + sample - warmup;
+                const auto phase = 2.0 * transferCurvePi * frequency
+                                 * static_cast<double> (inputIndexInCapture) / sampleRate;
+                const auto dry = squareWave
+                    ? (std::sin (phase) >= 0.0 ? inputAmplitude : -inputAmplitude)
+                    : inputAmplitude * std::sin (phase);
+                const auto wet = static_cast<double> (buffer.getSample (0, sample));
+                drySum += dry;
+                wetSum += wet;
+                drySquares += dry * dry;
+                wetSquares += wet * wet;
+            }
+        }
+    }
+    const auto sampleCount = static_cast<double> (capture);
+    const auto dryRms = std::sqrt (std::max (0.0, drySquares - drySum * drySum / sampleCount)
+                                   / sampleCount);
+    const auto wetRms = std::sqrt (std::max (0.0, wetSquares - wetSum * wetSum / sampleCount)
+                                   / sampleCount);
+    return 20.0 * std::log10 (wetRms / dryRms);
+}
+
 bool near (double actual, double expected, double tolerance)
 {
     return std::abs (actual - expected) <= tolerance;
@@ -133,6 +191,69 @@ bool rmsReferenceIncludesFilter()
     const auto activeGain = calculateCompleteWetRmsGain (
         activePrepared, compansion, sampleRate, false, 0.0f);
     return std::isfinite (activeGain) && activeGain > bypassGain + 0.01;
+}
+
+bool asymmetricRmsCompensationIsBounded()
+{
+    constexpr auto maximumGainDb = 3.0;
+    constexpr auto minimumGainDb = -36.0;
+    const auto gainFor = [] (TransferCurveParameters curve, double& requestedDb)
+    {
+        const auto prepared = prepareTransferCurve (curve, 4);
+        CompansionParameters compansion;
+        compansion.attackMilliseconds = 5.0;
+        compansion.releaseMilliseconds = 10.0;
+        return calculateCompleteWetRmsGain (prepared, compansion, sampleRate, false,
+                                             0.0f, &requestedDb);
+    };
+
+    auto open = TransferCurveParameters {};
+    open.activeStages[static_cast<size_t> (TransferCurveStage::filterLowPass)] = true;
+    open.filterCutoffHz = 20000.0;
+    open.filterSlopeDbPerOctave = 48;
+    auto requestedOpenDb = 0.0;
+    const auto openGain = gainFor (open, requestedOpenDb);
+    if (! std::isfinite (openGain) || requestedOpenDb < minimumGainDb
+        || requestedOpenDb > maximumGainDb
+        || ! near (20.0 * std::log10 (openGain), requestedOpenDb, 0.02))
+        return false;
+
+    auto low = open;
+    low.filterCutoffHz = 200.0;
+    auto requestedLowDb = 0.0;
+    const auto lowGain = gainFor (low, requestedLowDb);
+    const auto maximumGain = std::pow (10.0, maximumGainDb / 20.0);
+    if (! std::isfinite (lowGain) || requestedLowDb <= maximumGainDb
+        || ! near (lowGain, maximumGain, 1.0e-6))
+        return false;
+
+    const auto lowPrepared = prepareTransferCurve (low, 5);
+    const auto drySineLevel = measureWetMinusDryDb (lowPrepared, 1.0, 40.0, false);
+    const auto compensatedSineLevel = measureWetMinusDryDb (lowPrepared, lowGain, 40.0, false);
+    const auto drySquareLevel = measureWetMinusDryDb (lowPrepared, 1.0, 1000.0, true);
+    const auto compensatedSquareLevel = measureWetMinusDryDb (lowPrepared, lowGain, 1000.0, true);
+    if (std::abs (drySineLevel) > 0.1
+        || ! near (compensatedSineLevel, maximumGainDb, 0.08)
+        || compensatedSquareLevel > -30.0
+        || ! near (compensatedSquareLevel - drySquareLevel, maximumGainDb, 0.08))
+        return false;
+
+    auto loudCurve = TransferCurveParameters {};
+    loudCurve.a2 = loudCurve.a3 = loudCurve.a4 = loudCurve.a5 = 2.0;
+    auto requestedLoudDb = 0.0;
+    const auto loudGain = gainFor (loudCurve, requestedLoudDb);
+    if (! std::isfinite (loudGain) || requestedLoudDb >= 0.0 || loudGain >= 1.0)
+        return false;
+
+    auto nearZeroCurve = TransferCurveParameters {};
+    nearZeroCurve.activeStages.fill (false);
+    nearZeroCurve.activeStages[static_cast<size_t> (TransferCurveStage::filterLowPass)] = true;
+    nearZeroCurve.filterCutoffHz = 20.0;
+    nearZeroCurve.filterSlopeDbPerOctave = 48;
+    auto requestedNearZeroDb = 0.0;
+    const auto nearZeroGain = gainFor (nearZeroCurve, requestedNearZeroDb);
+    return std::isfinite (requestedNearZeroDb) && requestedNearZeroDb > maximumGainDb
+        && std::isfinite (nearZeroGain) && near (nearZeroGain, maximumGain, 1.0e-6);
 }
 }
 
@@ -215,7 +336,8 @@ int main()
             static_cast<size_t> (TransferCurveStage::filterLowPass)])
         return 5;
 
-    if (! activationIsSmooth() || ! rmsReferenceIncludesFilter())
+    if (! activationIsSmooth() || ! rmsReferenceIncludesFilter()
+        || ! asymmetricRmsCompensationIsBounded())
         return 6;
 
     std::cout << "Butterworth response, transition, RMS-reference, and legacy-order checks passed.\n";
