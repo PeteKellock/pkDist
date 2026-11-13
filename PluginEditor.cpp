@@ -31,7 +31,7 @@ constexpr std::array<const char*, 19> parameterIDs
       "filterCutoffHz", "filterSlope" };
 constexpr std::array<const char*, 19> parameterNames
     { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order", "Depth",
-      "# of Cycles", "Phase (deg)", "Depth Scaling", "Freq Scaling", "Single Curve",
+      "# of Cycles", "Phase", "Depth Scaling", "Freq Scaling", "Single Curve",
       "Split Curve", "Upper Half Reversal", "Lower Half Reversal", "Exp/Log",
       "Clip Amount", "Clip Threshold", "Cutoff", "Slope" };
 constexpr std::array<float, 19> parameterMinimums
@@ -57,7 +57,7 @@ constexpr std::array<float, 4> linearParameterDefaults { 0.5f, 0.0f, 3.0f, 0.0f 
 constexpr std::array<const char*, 3> compansionParameterIDs
     { "levelIndependence", "compansionAttackMs", "compansionReleaseMs" };
 constexpr std::array<const char*, 3> compansionParameterNames
-    { "Compansion Ratio", "Attack (ms)", "Release (ms)" };
+    { "Compansion Ratio", "Attack", "Release" };
 
 bool sameParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -822,13 +822,13 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     pluginOnToggle.setButtonText ("Plugin On");
     pluginOnToggle.setName ("pluginOn");
     pluginOnToggle.setToggleState (
-        pluginProcessor.parameters.getRawParameterValue ("byps")->load() < 0.5f,
+        pluginProcessor.parameters.getRawParameterValue ("pluginOn")->load() >= 0.5f,
         juce::dontSendNotification);
     pluginOnToggle.onClick = [this]
     {
-        auto* bypass = pluginProcessor.parameters.getParameter ("byps");
-        bypass->setValueNotifyingHost (bypass->convertTo0to1 (
-            pluginOnToggle.getToggleState() ? 0.0f : 1.0f));
+        auto* pluginOn = pluginProcessor.parameters.getParameter ("pluginOn");
+        pluginOn->setValueNotifyingHost (pluginOn->convertTo0to1 (
+            pluginOnToggle.getToggleState() ? 1.0f : 0.0f));
     };
     addAndMakeVisible (pluginOnToggle);
     buildTimestampLabel.setText ("Build: " + juce::String (PKDIST_BUILD_TIMESTAMP),
@@ -881,8 +881,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
             sequenceEditor.setText (pluginProcessor.getTransferCurveStageOrder().size() == 6
                 ? formatTransferCurveStageOrder (pluginProcessor.getTransferCurveStageOrder())
                 : "LEPSCF", juce::dontSendNotification);
-        const auto pluginOn = pluginProcessor.parameters.getRawParameterValue ("byps")
-            ->load (std::memory_order_relaxed) < 0.5f;
+        const auto pluginOn = pluginProcessor.parameters.getRawParameterValue ("pluginOn")
+            ->load (std::memory_order_relaxed) >= 0.5f;
         if (pluginOnToggle.getToggleState() != pluginOn)
             pluginOnToggle.setToggleState (pluginOn, juce::dontSendNotification);
         dspLoadLabel.setText (prepared.normalizationDiagnostic
@@ -994,21 +994,23 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     sectionResetButtons[5].onClick = [resetCurveRange] { resetCurveRange (17, 2); };
     for (auto& button : sectionResetButtons)
         addAndMakeVisible (button);
-    constexpr std::array<const char*, 6> activeStageNames
+    constexpr std::array<const char*, 6> activeStageComponentNames
         { "activeStageLinear", "activeStageExponentialLog", "activeStagePolynomial",
           "activeStageSinusoid", "activeStageClipping", "activeStageFilter" };
+    constexpr std::array<const char*, 6> activeStageParameterNames
+        { "activeLinear", "activeExponentialLog", "activePolynomial", "activeSinusoid",
+          "activeClipping", "activeFilter" };
     const auto activeStages = pluginProcessor.getActiveStages();
     for (size_t i = 0; i < activeStageToggles.size(); ++i)
     {
         auto& toggle = activeStageToggles[i];
         toggle.setButtonText ("Active");
-        toggle.setName (activeStageNames[i]);
+        toggle.setName (activeStageComponentNames[i]);
         toggle.setToggleState (activeStages[i], juce::dontSendNotification);
-        toggle.onClick = [this, i]
-        {
-            pluginProcessor.setActiveStage (i, activeStageToggles[i].getToggleState());
-        };
         addAndMakeVisible (toggle);
+        activeStageAttachments[i] = std::make_unique<
+            juce::AudioProcessorValueTreeState::ButtonAttachment> (
+                pluginProcessor.parameters, activeStageParameterNames[i], toggle);
     }
 
     resetButton.setName ("resetAll");

@@ -64,6 +64,11 @@ target_link_libraries(pkDist
         juce::juce_recommended_warning_flags
 )
 
+add_executable(pkDist_host_parameter_tests tests/HostParameterTests.cpp)
+target_compile_features(pkDist_host_parameter_tests PRIVATE cxx_std_17)
+target_link_libraries(pkDist_host_parameter_tests PRIVATE pkDist juce::juce_audio_utils juce::juce_dsp)
+add_test(NAME pkDist_host_parameter_tests COMMAND pkDist_host_parameter_tests)
+
 add_executable(pkDist_audio_safety_tests tests/AudioProcessingSafetyTests.cpp)
 target_compile_features(pkDist_audio_safety_tests PRIVATE cxx_std_17)
 target_link_libraries(pkDist_audio_safety_tests PRIVATE pkDist juce::juce_audio_utils juce::juce_dsp)

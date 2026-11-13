@@ -227,6 +227,8 @@ private:
         juce::TextButton { "Reset" }, juce::TextButton { "Reset" }
     };
     std::array<juce::ToggleButton, 6> activeStageToggles;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, 6>
+        activeStageAttachments;
     juce::TextButton resetButton { "Reset All Stages" };
     juce::TextButton randomizeButton { "Randomize All Stages" };
     juce::Label sequenceLabel;

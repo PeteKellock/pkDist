@@ -87,9 +87,14 @@ private:
     bool readRandomFractions (std::array<float, 7>& fractions) const noexcept;
 
     std::atomic<float>* amountParameter = nullptr;
-    std::atomic<float>* bypassParameter = nullptr;
+    class InvertedBypassParameter;
+    std::unique_ptr<InvertedBypassParameter> invertedBypassParameter;
+    std::atomic<float>* pluginOnParameter = nullptr;
     std::array<std::atomic<float>*, 19> curveParameters {};
     std::array<std::atomic<float>*, 4> linearParameters {};
+    std::array<std::atomic<float>*, 6> activeStageParameters {};
+    std::array<juce::RangedAudioParameter*, 6> stageOrderParameters {};
+    std::atomic_flag stageOrderParameterSyncInProgress = ATOMIC_FLAG_INIT;
     std::atomic<float>* rmsNormalizeParameter = nullptr;
     std::atomic<float>* removeDcParameter = nullptr;
     std::atomic<float>* oversamplingParameter = nullptr;
@@ -106,7 +111,7 @@ private:
     std::atomic<bool> normalizationMailboxEveryStageEnabled { false };
     std::atomic<uint64_t> mailboxSequence { 0 };
     std::atomic<uint32_t> stageOrderPacked { 0x2c688u };
-    std::atomic<uint32_t> activeStagesMask { 0x1fu };
+
     std::array<std::atomic<uint64_t>, 63> preparedMailbox {};
     std::atomic<uint64_t> preparedMailboxSequence { 0 };
     std::atomic<float> computedNormalizationGain { 1.0f };

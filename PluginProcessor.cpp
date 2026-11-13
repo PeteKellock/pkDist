@@ -14,7 +14,12 @@ constexpr std::array<const char*, 19> curveParameterIDs
       "sinusoidFreqScaling" };
 constexpr std::array<const char*, 4> linearParameterIDs
     { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
+constexpr std::array<const char*, 6> activeStageParameterIDs
+    { "activeLinear", "activeExponentialLog", "activePolynomial", "activeSinusoid", "activeClipping", "activeFilter" };
+constexpr std::array<const char*, 6> stageOrderParameterIDs
+    { "stageOrder1", "stageOrder2", "stageOrder3", "stageOrder4", "stageOrder5", "stageOrder6" };
 constexpr size_t preparedMailboxSize = 63;
+float stageOrderValue (TransferCurveStage stage) noexcept { return static_cast<float> (stage) * 0.2f; }
 
 bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -89,6 +94,30 @@ double unpackDouble (uint64_t bits) noexcept
 
 }
 
+class PkDistAudioProcessor::InvertedBypassParameter final : public juce::AudioProcessorParameterWithID
+{
+public:
+    explicit InvertedBypassParameter (PkDistAudioProcessor& owner)
+        : AudioProcessorParameterWithID (juce::ParameterID { "byps", 1 }, "Bypass"), processor (owner) {}
+    float getValue() const override { return 1.0f - processor.pluginOnParameter->load (std::memory_order_relaxed); }
+    void setValue (float value) override
+    {
+        if (auto* parameter = processor.parameters.getParameter ("pluginOn"))
+            parameter->setValueNotifyingHost (parameter->convertTo0to1 (1.0f - juce::jlimit (0.0f, 1.0f, value)));
+    }
+    float getDefaultValue() const override { return 0.0f; }
+    int getNumSteps() const override { return 2; }
+    bool isDiscrete() const override { return true; }
+    bool isBoolean() const override { return true; }
+    juce::String getText (float value, int maximumLength) const override
+    { return juce::AudioProcessorParameter::getText (value, maximumLength); }
+    float getValueForText (const juce::String& text) const override
+    { return text.equalsIgnoreCase ("on") || text == "1" ? 1.0f : 0.0f; }
+    void pluginOnChanged (float value) { sendValueChangedMessageToListeners (1.0f - value); }
+private:
+    PkDistAudioProcessor& processor;
+};
+
 PkDistAudioProcessor::PkDistAudioProcessor()
     : AudioProcessor (BusesProperties()
                         .withInput  ("Input", juce::AudioChannelSet::stereo(), true)
@@ -97,7 +126,8 @@ PkDistAudioProcessor::PkDistAudioProcessor()
       parameters (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
     amountParameter = parameters.getRawParameterValue ("amount");
-    bypassParameter = parameters.getRawParameterValue ("byps");
+    pluginOnParameter = parameters.getRawParameterValue ("pluginOn");
+    invertedBypassParameter = std::make_unique<InvertedBypassParameter> (*this);
     rmsNormalizeParameter = parameters.getRawParameterValue ("rmsNormalize");
     removeDcParameter = parameters.getRawParameterValue ("removeDc");
     oversamplingParameter = parameters.getRawParameterValue ("oversampling4x");
@@ -110,6 +140,13 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     for (size_t i = 0; i < curveParameterIDs.size(); ++i)
         curveParameters[i] = parameters.getRawParameterValue (curveParameterIDs[i]);
 
+    for (size_t i = 0; i < 6; ++i)
+    {
+        activeStageParameters[i] = parameters.getRawParameterValue (activeStageParameterIDs[i]);
+        stageOrderParameters[i] = parameters.getParameter (stageOrderParameterIDs[i]);
+        parameters.addParameterListener (stageOrderParameterIDs[i], this);
+    }
+    parameters.addParameterListener ("pluginOn", this);
     for (size_t i = 0; i < linearParameterIDs.size(); ++i)
     {
         linearParameters[i] = parameters.getRawParameterValue (linearParameterIDs[i]);
@@ -130,6 +167,9 @@ PkDistAudioProcessor::~PkDistAudioProcessor()
 {
     for (const auto* parameterID : linearParameterIDs)
         parameters.removeParameterListener (parameterID, this);
+    for (const auto* parameterID : stageOrderParameterIDs)
+        parameters.removeParameterListener (parameterID, this);
+    parameters.removeParameterListener ("pluginOn", this);
     parameters.removeParameterListener ("compansionAttackMs", this);
     parameters.removeParameterListener ("compansionReleaseMs", this);
     stopThread (-1);
@@ -138,112 +178,77 @@ PkDistAudioProcessor::~PkDistAudioProcessor()
 juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::createParameterLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "amount", 1 }, "Dry/Wet",
-        juce::NormalisableRange<float> { 0.0f, 1.0f }, 0.0f));
-
-    const auto addFloat = [&layout] (const char* id, const char* name, float minimum,
-                                     float maximum, float step, float initial)
+    const auto f = [&layout] (const char* id, const char* name, float lo, float hi, float step, float initial,
+                               juce::NormalisableRange<float> range = {}, bool customRange = false)
     {
-        layout.add (std::make_unique<juce::AudioParameterFloat> (
-            juce::ParameterID { id, 1 }, name,
-            juce::NormalisableRange<float> { minimum, maximum, step }, initial));
+        if (! customRange) range = { lo, hi, step };
+        layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name, range, initial));
     };
-    const auto frequencyRange = juce::NormalisableRange<float> (
-        0.1f, 100.0f,
-        [] (float start, float end, float proportion)
+    const auto b = [&layout] (const char* id, const char* name, bool initial)
+    { layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, 1 }, name, initial)); };
+    const auto logarithmic = [] (float lo, float hi)
+    {
+        return juce::NormalisableRange<float> (lo, hi,
+            [] (float a, float z, float t) { return a * std::pow (z / a, t); },
+            [] (float a, float z, float v) { return std::log (juce::jlimit (a, z, v) / a) / std::log (z / a); });
+    };
+    f ("amount", "Dry/Wet", 0, 1, 0, 0);
+    f ("linearPosition", "Linear - Position", .001f, .999f, .001f, .5f);
+    f ("linearDeviation", "Linear - Deviation", -1, 1, .001f, 0);
+    f ("linearSegments", "Linear - # of Segments", 3, 8, 1, 3);
+    f ("linearMaxDeviation", "Linear - Max Deviation", 0, 1, .001f, 0);
+    b ("activeLinear", "Linear - Active", true);
+    f ("singleCurve", "E/L - Single Curve", -20, 20, .05f, 0);
+    f ("splitCurve", "E/L - Split Curve", -20, 20, .05f, 0);
+    f ("upperHalfReversal", "E/L - Upper Half Reversal", 0, 1, .01f, 0);
+    f ("lowerHalfReversal", "E/L - Lower Half Reversal", 0, 1, .01f, 0);
+    f ("expLogMix", "E/L - Exp/Log", 0, 1, .01f, 0);
+    b ("activeExponentialLog", "E/L - Active", true);
+    f ("a1", "Polynomial - 1st Order", -1, 1, .01f, 1);
+    f ("a2", "Polynomial - 2nd Order", -1, 1, .01f, 0);
+    f ("a3", "Polynomial - 3rd Order", -1, 1, .01f, 0);
+    f ("a4", "Polynomial - 4th Order", -1, 1, .01f, 0);
+    f ("a5", "Polynomial - 5th Order", -1, 1, .01f, 0);
+    b ("activePolynomial", "Polynomial - Active", true);
+    f ("depth", "Sinusoid - Depth", 0, 1, 0, 0, juce::NormalisableRange<float> { 0, 1, 0, 0.5f }, true);
+    f ("frequency", "Sinusoid - # of Cycles", .1f, 100, 0, .1f, logarithmic (.1f, 100), true);
+    f ("phase", "Sinusoid - Phase", 0, 180, 1, 0);
+    f ("sinusoidDepthScaling", "Sinusoid - Depth Scaling", -1, 1, .01f, 0);
+    f ("sinusoidFreqScaling", "Sinusoid - Freq Scaling", -1, 1, .01f, 0);
+    b ("activeSinusoid", "Sinusoid - Active", true);
+    f ("clipAmount", "Clipping - Clip Amount", 0, 1, .01f, 0);
+    f ("threshold", "Clipping - Clip Threshold", 0, 1, .01f, 0);
+    b ("activeClipping", "Clipping - Active", true);
+    f ("filterCutoffHz", "Filter - Cutoff", 20, 20000, 0, 20000, logarithmic (20, 20000), true);
+    f ("filterSlope", "Filter - Slope", 6, 48, 6, 6);
+    b ("activeFilter", "Filter - Active", false);
+    b ("oversampling4x", "Oversampling 4x", false);
+    b ("normalizeTC", "Normalize Final TC", false);
+    b ("normalizeEveryStage", "Normalize Multiple TC Stages", false);
+    b ("rmsNormalize", "RMS Level Compensation", false);
+    b ("removeDc", "Remove DC", false);
+    for (size_t i = 0; i < 6; ++i)
+    {
+        const auto id = juce::String ("stageOrder") + juce::String (static_cast<int> (i + 1));
+        const auto name = juce::String ("Stage Order #") + juce::String (static_cast<int> (i + 1));
+        juce::AudioParameterFloatAttributes attrs;
+        attrs = attrs.withStringFromValueFunction ([] (float v, int)
         {
-            return start * std::pow (end / start, proportion);
-        },
-        [] (float start, float end, float value)
+            constexpr char letters[] = "LEPSCF";
+            return juce::String::charToString (letters[juce::jlimit (0, 5, juce::roundToInt (v * 5))]);
+        }).withValueFromStringFunction ([] (const juce::String& text)
         {
-            value = juce::jlimit (start, end, value);
-            return std::log (value / start) / std::log (end / start);
+            constexpr char letters[] = "LEPSCF";
+            const auto index = juce::String (letters).indexOfChar (text.trim().toUpperCase()[0]);
+            return index < 0 ? 0.0f : static_cast<float> (index) * .2f;
         });
-    const auto attackRange = juce::NormalisableRange<float> (
-        static_cast<float> (compansionMinimumTimeMilliseconds),
-        static_cast<float> (compansionMaximumTimeMilliseconds),
-        [] (float start, float end, float proportion)
-        {
-            return start * std::pow (end / start, proportion);
-        },
-        [] (float start, float end, float value)
-        {
-            value = juce::jlimit (start, end, value);
-            return std::log (value / start) / std::log (end / start);
-        });
-    const auto releaseRange = juce::NormalisableRange<float> (
-        static_cast<float> (compansionMinimumTimeMilliseconds),
-        static_cast<float> (compansionMaximumTimeMilliseconds),
-        [] (float start, float end, float proportion)
-        {
-            return start * std::pow (end / start, proportion);
-        },
-        [] (float start, float end, float value)
-        {
-            value = juce::jlimit (start, end, value);
-            return std::log (value / start) / std::log (end / start);
-        });
-
-    addFloat ("a2", "a2", -1.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("a3", "a3", -1.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("a4", "a4", -1.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("a5", "a5", -1.0f, 1.0f, 0.01f, 0.0f);
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "depth", 1 }, "Depth D",
-        juce::NormalisableRange<float> { 0.0f, 1.0f, 0.0f, 0.5f }, 0.0f));
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "frequency", 1 }, "Frequency F", frequencyRange, 0.1f));
-    addFloat ("phase", "Phase (degrees)", 0.0f, 180.0f, 1.0f, 0.0f);
-    addFloat ("clipAmount", "Clipping amount C", 0.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("threshold", "Clip threshold R", 0.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("a1", "a1", -1.0f, 1.0f, 0.01f, 1.0f);
-    addFloat ("singleCurve", "Single Curve", -20.0f, 20.0f, 0.05f, 0.0f);
-    addFloat ("splitCurve", "Split Curve", -20.0f, 20.0f, 0.05f, 0.0f);
-    addFloat ("upperHalfReversal", "Upper Half Reversal", 0.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("lowerHalfReversal", "Lower Half Reversal", 0.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("expLogMix", "Exponential/Log", 0.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("linearPosition", "Position", 0.001f, 0.999f, 0.001f, 0.5f);
-    addFloat ("linearDeviation", "Deviation", -1.0f, 1.0f, 0.001f, 0.0f);
-    addFloat ("linearSegments", "# of Segments", 3.0f, 8.0f, 1.0f, 3.0f);
-    addFloat ("linearMaxDeviation", "Max Deviation", 0.0f, 1.0f, 0.001f, 0.0f);
-    addFloat ("levelIndependence", "Level Independence", 0.0f, 1.0f, 0.0f, 0.0f);
-    const auto filterCutoffRange = juce::NormalisableRange<float> (
-        20.0f, 20000.0f,
-        [] (float start, float end, float proportion)
-        {
-            return start * std::pow (end / start, proportion);
-        },
-        [] (float start, float end, float value)
-        {
-            return std::log (juce::jlimit (start, end, value) / start)
-                 / std::log (end / start);
-        });
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "filterCutoffHz", 1 }, "Filter Cutoff", filterCutoffRange,
-        20000.0f));
-    addFloat ("filterSlope", "Filter Slope", 6.0f, 48.0f, 6.0f, 6.0f);
-    addFloat ("sinusoidDepthScaling", "Sinusoid Depth Scaling", -1.0f, 1.0f, 0.01f, 0.0f);
-    addFloat ("sinusoidFreqScaling", "Sinusoid Frequency Scaling", -1.0f, 1.0f, 0.01f, 0.0f);
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "compansionAttackMs", 1 }, "Compansion Attack", attackRange, 5.0f));
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "compansionReleaseMs", 1 }, "Compansion Release", releaseRange,
-        150.0f));
-    layout.add (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "rmsNormalize", 1 }, "RMS Level Compensation", false));
-    layout.add (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "removeDc", 1 }, "Remove DC Offset", false));
-    layout.add (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "oversampling4x", 1 }, "Oversampling 4×", false));
-    layout.add (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "normalizeTC", 1 }, "Normalize TC", false));
-    layout.add (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "normalizeEveryStage", 1 }, "Normalize Every Stage", false));
-    // Keep this last to retain the existing host parameter ordering, where the
-    // VST3 wrapper previously appended its generated Bypass parameter.
-    layout.add (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "byps", 1 }, "Bypass", false));
+        layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name,
+            juce::NormalisableRange<float> { 0, 1, .2f }, static_cast<float> (i) * .2f, attrs));
+    }
+    f ("levelIndependence", "LI - Compansion Ratio", 0, 1, 0, 0);
+    f ("compansionAttackMs", "LI - Attack", 1, 1000, 0, 5, logarithmic (1, 1000), true);
+    f ("compansionReleaseMs", "LI - Release", 1, 1000, 0, 150, logarithmic (1, 1000), true);
+    b ("pluginOn", "Plugin On", true);
     return layout;
 }
 
@@ -281,7 +286,7 @@ bool PkDistAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) c
 
 juce::AudioProcessorParameter* PkDistAudioProcessor::getBypassParameter() const
 {
-    return parameters.getParameter ("byps");
+    return invertedBypassParameter.get();
 }
 
 void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
@@ -291,7 +296,7 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     juce::ignoreUnused (midiMessages);
     juce::ScopedNoDenormals noDenormals;
 
-    if (bypassParameter->load (std::memory_order_relaxed) >= 0.5f)
+    if (pluginOnParameter->load (std::memory_order_relaxed) < 0.5f)
         return;
 
     const auto rawSnapshot = getTransferCurveParameters();
@@ -409,37 +414,32 @@ TransferCurveStageOrder PkDistAudioProcessor::getTransferCurveStageOrder() const
     return decodeTransferCurveStageOrder (stageOrderPacked.load (std::memory_order_acquire));
 }
 
-bool PkDistAudioProcessor::setTransferCurveStageOrder (
-    const TransferCurveStageOrder& order) noexcept
+bool PkDistAudioProcessor::setTransferCurveStageOrder (const TransferCurveStageOrder& order) noexcept
 {
-    if (! isValidTransferCurveStageOrder (order))
-        return false;
+    if (! isValidTransferCurveStageOrder (order)) return false;
     stageOrderPacked.store (encodeTransferCurveStageOrder (order), std::memory_order_release);
+    if (! stageOrderParameterSyncInProgress.test_and_set (std::memory_order_acquire))
+    {
+        for (size_t i = 0; i < order.size(); ++i)
+            stageOrderParameters[i]->setValueNotifyingHost (stageOrderParameters[i]->convertTo0to1 (stageOrderValue (order[i])));
+        stageOrderParameterSyncInProgress.clear (std::memory_order_release);
+    }
     return true;
 }
 
 std::array<bool, 6> PkDistAudioProcessor::getActiveStages() const noexcept
 {
-    const auto mask = activeStagesMask.load (std::memory_order_acquire);
     auto active = std::array<bool, 6> {};
     for (size_t i = 0; i < active.size(); ++i)
-        active[i] = (mask & (1u << i)) != 0;
+        active[i] = activeStageParameters[i]->load (std::memory_order_relaxed) >= 0.5f;
     return active;
 }
 
 bool PkDistAudioProcessor::setActiveStage (size_t stageIndex, bool active) noexcept
 {
-    if (stageIndex >= 6)
-        return false;
-    const auto bit = static_cast<uint32_t> (1u << stageIndex);
-    auto previous = activeStagesMask.load (std::memory_order_relaxed);
-    auto desired = previous;
-    do
-    {
-        desired = active ? (previous | bit) : (previous & ~bit);
-    }
-    while (! activeStagesMask.compare_exchange_weak (previous, desired,
-               std::memory_order_release, std::memory_order_relaxed));
+    if (stageIndex >= activeStageParameters.size()) return false;
+    auto* parameter = parameters.getParameter (activeStageParameterIDs[stageIndex]);
+    parameter->setValueNotifyingHost (parameter->convertTo0to1 (active ? 1.0f : 0.0f));
     return true;
 }
 
@@ -497,6 +497,29 @@ void PkDistAudioProcessor::parameterChanged (const juce::String& parameterID, fl
         return;
     }
 
+    if (parameterID == "pluginOn")
+    { if (invertedBypassParameter != nullptr) invertedBypassParameter->pluginOnChanged (newValue); return; }
+    for (size_t i = 0; i < stageOrderParameterIDs.size(); ++i)
+        if (parameterID == stageOrderParameterIDs[i])
+        {
+            if (stageOrderParameterSyncInProgress.test_and_set (std::memory_order_acquire)) return;
+            auto order = getTransferCurveStageOrder();
+            const auto selected = static_cast<TransferCurveStage> (juce::jlimit (0, 5, juce::roundToInt (newValue * 5.0f)));
+            if (order[i] != selected)
+            {
+                size_t other = 0;
+                while (other < order.size() && order[other] != selected) ++other;
+                if (other < order.size())
+                {
+                    std::swap (order[i], order[other]);
+                    stageOrderPacked.store (encodeTransferCurveStageOrder (order), std::memory_order_release);
+                    for (size_t position = 0; position < order.size(); ++position)
+                        stageOrderParameters[position]->setValueNotifyingHost (stageOrderParameters[position]->convertTo0to1 (stageOrderValue (order[position])));
+                }
+            }
+            stageOrderParameterSyncInProgress.clear (std::memory_order_release);
+            return;
+        }
     juce::ignoreUnused (newValue);
     if (restoringState.load (std::memory_order_acquire))
         return;

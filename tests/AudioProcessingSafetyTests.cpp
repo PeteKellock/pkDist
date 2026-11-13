@@ -75,12 +75,13 @@ int main()
 
     processor.prepareToPlay (48000.0, 64);
 
-    auto* bypassParameter = processor.parameters.getParameter ("byps");
+    auto* bypassParameter = processor.getBypassParameter();
     auto* amountParameter = processor.parameters.getParameter ("amount");
     if (bypassParameter == nullptr || processor.getBypassParameter() != bypassParameter
+        || processor.parameters.getParameter ("byps") != nullptr
         || amountParameter == nullptr)
     {
-        std::cerr << "Host bypass is not backed by the shared APVTS parameter.\n";
+        std::cerr << "JUCE bypass adapter is missing or the APVTS Plugin On parameter is missing.\n";
         return 89;
     }
     amountParameter->setValueNotifyingHost (amountParameter->convertTo0to1 (0.63f));
@@ -98,20 +99,20 @@ int main()
     }
     pluginOnToggle->setToggleState (false, juce::dontSendNotification);
     pluginOnToggle->onClick();
-    if (processor.parameters.getRawParameterValue ("byps")->load() < 0.5f)
+    if (processor.parameters.getRawParameterValue ("pluginOn")->load() >= 0.5f)
     {
         std::cerr << "Plugin On off did not enable host bypass.\n";
         return 91;
     }
     pluginOnToggle->setToggleState (true, juce::dontSendNotification);
     pluginOnToggle->onClick();
-    if (processor.parameters.getRawParameterValue ("byps")->load() >= 0.5f)
+    if (processor.parameters.getRawParameterValue ("pluginOn")->load() < 0.5f)
     {
         std::cerr << "Plugin On on did not disable host bypass.\n";
         return 93;
     }
-    bypassParameter->setValueNotifyingHost (bypassParameter->convertTo0to1 (1.0f));
-    if (processor.parameters.getRawParameterValue ("byps")->load() < 0.5f)
+    bypassParameter->setValueNotifyingHost (1.0f);
+    if (processor.parameters.getRawParameterValue ("pluginOn")->load() >= 0.5f)
     {
         std::cerr << "Host bypass parameter did not enable bypass.\n";
         return 91;
@@ -138,8 +139,8 @@ int main()
                 std::cerr << "Host bypass did not pass the audio through unchanged.\n";
                 return 92;
             }
-    bypassParameter->setValueNotifyingHost (bypassParameter->convertTo0to1 (0.0f));
-    if (processor.parameters.getRawParameterValue ("byps")->load() >= 0.5f
+    bypassParameter->setValueNotifyingHost (0.0f);
+    if (processor.parameters.getRawParameterValue ("pluginOn")->load() < 0.5f
         || std::abs (processor.parameters.getRawParameterValue ("amount")->load() - 0.63f)
             > 1.0e-6f)
     {
@@ -744,7 +745,7 @@ int main()
             "Position", "Deviation", "# of Segments", "Max Deviation",
             "Single Curve", "Split Curve", "Exp/Log",
             "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order",
-            "Depth", "# of Cycles", "Phase (deg)", "Depth Scaling", "Freq Scaling",
+            "Depth", "# of Cycles", "Phase", "Depth Scaling", "Freq Scaling",
             "Clip Amount", "Clip Threshold" };
         constexpr std::array<const char*, 19> widestDisplayedValues {
             "0.999", "-1.000", "8", "1.000",
@@ -818,7 +819,7 @@ int main()
         constexpr std::array<const char*, 3> compansionIDs
             { "levelIndependence", "compansionAttackMs", "compansionReleaseMs" };
         constexpr std::array<const char*, 3> compansionLabels
-            { "Compansion Ratio", "Attack (ms)", "Release (ms)" };
+            { "Compansion Ratio", "Attack", "Release" };
         if (compansionHeading->getText() != "Level Independence"
             || juce::GlyphArrangement::getStringWidth (
                    compansionHeading->getFont(), compansionHeading->getText())
@@ -1348,7 +1349,7 @@ int main()
            { "Single Curve", "Split Curve", "Upper Half Reversal", "Lower Half Reversal",
              "Exp/Log" },
            { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order" },
-           { "Depth", "# of Cycles", "Phase (deg)", "Depth Scaling", "Freq Scaling" },
+           { "Depth", "# of Cycles", "Phase", "Depth Scaling", "Freq Scaling" },
            { "Clip Amount", "Clip Threshold", nullptr, nullptr, nullptr } }};
     const auto sectionControlsFit = [&]
     {
