@@ -75,6 +75,79 @@ int main()
 
     processor.prepareToPlay (48000.0, 64);
 
+    auto* bypassParameter = processor.parameters.getParameter ("byps");
+    auto* amountParameter = processor.parameters.getParameter ("amount");
+    if (bypassParameter == nullptr || processor.getBypassParameter() != bypassParameter
+        || amountParameter == nullptr)
+    {
+        std::cerr << "Host bypass is not backed by the shared APVTS parameter.\n";
+        return 89;
+    }
+    amountParameter->setValueNotifyingHost (amountParameter->convertTo0to1 (0.63f));
+    std::unique_ptr<juce::AudioProcessorEditor> bypassEditor (processor.createEditor());
+    juce::ToggleButton* pluginOnToggle = nullptr;
+    for (int i = 0; i < bypassEditor->getNumChildComponents(); ++i)
+        if (auto* toggle = dynamic_cast<juce::ToggleButton*> (
+                bypassEditor->getChildComponent (i));
+            toggle != nullptr && toggle->getName() == "pluginOn")
+            pluginOnToggle = toggle;
+    if (pluginOnToggle == nullptr || ! pluginOnToggle->getToggleState())
+    {
+        std::cerr << "Plugin On control is missing or has the wrong default state.\n";
+        return 90;
+    }
+    pluginOnToggle->setToggleState (false, juce::dontSendNotification);
+    pluginOnToggle->onClick();
+    if (processor.parameters.getRawParameterValue ("byps")->load() < 0.5f)
+    {
+        std::cerr << "Plugin On off did not enable host bypass.\n";
+        return 91;
+    }
+    pluginOnToggle->setToggleState (true, juce::dontSendNotification);
+    pluginOnToggle->onClick();
+    if (processor.parameters.getRawParameterValue ("byps")->load() >= 0.5f)
+    {
+        std::cerr << "Plugin On on did not disable host bypass.\n";
+        return 93;
+    }
+    bypassParameter->setValueNotifyingHost (bypassParameter->convertTo0to1 (1.0f));
+    if (processor.parameters.getRawParameterValue ("byps")->load() < 0.5f)
+    {
+        std::cerr << "Host bypass parameter did not enable bypass.\n";
+        return 91;
+    }
+    juce::AudioBuffer<float> bypassBuffer (2, 4);
+    for (int sample = 0; sample < bypassBuffer.getNumSamples(); ++sample)
+    {
+        bypassBuffer.setSample (0, sample, 0.1f * static_cast<float> (sample + 1));
+        bypassBuffer.setSample (1, sample, -0.15f * static_cast<float> (sample + 1));
+    }
+    std::array<std::array<float, 4>, 2> bypassInput {};
+    for (int channel = 0; channel < bypassBuffer.getNumChannels(); ++channel)
+        for (int sample = 0; sample < bypassBuffer.getNumSamples(); ++sample)
+            bypassInput[static_cast<size_t> (channel)][static_cast<size_t> (sample)]
+                = bypassBuffer.getSample (channel, sample);
+    juce::MidiBuffer bypassMidi;
+    processor.processBlock (bypassBuffer, bypassMidi);
+    for (int channel = 0; channel < bypassBuffer.getNumChannels(); ++channel)
+        for (int sample = 0; sample < bypassBuffer.getNumSamples(); ++sample)
+            if (std::abs (bypassBuffer.getSample (channel, sample)
+                - bypassInput[static_cast<size_t> (channel)][static_cast<size_t> (sample)])
+                > 1.0e-7f)
+            {
+                std::cerr << "Host bypass did not pass the audio through unchanged.\n";
+                return 92;
+            }
+    bypassParameter->setValueNotifyingHost (bypassParameter->convertTo0to1 (0.0f));
+    if (processor.parameters.getRawParameterValue ("byps")->load() >= 0.5f
+        || std::abs (processor.parameters.getRawParameterValue ("amount")->load() - 0.63f)
+            > 1.0e-6f)
+    {
+        std::cerr << "Disabling host bypass changed Dry/Wet.\n";
+        return 95;
+    }
+    bypassEditor.reset();
+
     if (! processOversizedBlock (processor, false)
         || ! processOversizedBlock (processor, true))
     {
@@ -669,7 +742,7 @@ int main()
             "sinusoidDepthScaling", "sinusoidFreqScaling", "clipAmount", "threshold" };
         constexpr std::array<const char*, 19> standardTrackLabels {
             "Position", "Deviation", "# of Segments", "Max Deviation",
-            "Single Curve", "Split Curve", "Exponential/Log",
+            "Single Curve", "Split Curve", "Exp/Log",
             "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order",
             "Depth", "# of Cycles", "Phase (deg)", "Depth Scaling", "Freq Scaling",
             "Clip Amount", "Clip Threshold" };
@@ -1273,7 +1346,7 @@ int main()
     constexpr std::array<std::array<const char*, 5>, 5> sectionLabels
         {{ { "Position", "Deviation", "# of Segments", "Max Deviation", nullptr },
            { "Single Curve", "Split Curve", "Upper Half Reversal", "Lower Half Reversal",
-             "Exponential/Log" },
+             "Exp/Log" },
            { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order" },
            { "Depth", "# of Cycles", "Phase (deg)", "Depth Scaling", "Freq Scaling" },
            { "Clip Amount", "Clip Threshold", nullptr, nullptr, nullptr } }};

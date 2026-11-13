@@ -211,7 +211,11 @@ private:
     juce::ToggleButton oversamplingToggle;
     juce::ToggleButton normalizeTCToggle;
     juce::ToggleButton normalizeEveryStageToggle;
+    juce::ToggleButton pluginOnToggle;
     juce::Label dspLoadLabel;
+    juce::Label buildTimestampLabel;
+    juce::TextButton saveButton { "Save" };
+    juce::TextButton loadButton { "Load" };
     std::array<juce::TextButton, 6> sectionRandomizeButtons {
         juce::TextButton { "Rand" }, juce::TextButton { "Rand" },
         juce::TextButton { "Rand" }, juce::TextButton { "Rand" },

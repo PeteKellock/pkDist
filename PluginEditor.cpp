@@ -15,6 +15,14 @@ constexpr int readoutTextInset = 2;
 int ui (int value) { return juce::roundToInt (static_cast<float> (value) * uiScale); }
 float ui (float value) { return value * uiScale; }
 float uiFont (float value) { return std::max (8.0f, ui (value)); }
+int pluginOnToggleWidth()
+{
+    const juce::Font font (juce::FontOptions (uiFont (20.0f)));
+    const auto labelWidth = juce::roundToInt (
+        juce::GlyphArrangement::getStringWidth (font, "Plugin On"));
+    const auto switchWidth = std::max (32, ui (48));
+    return labelWidth + 7 + switchWidth + 2 * ui (2);
+}
 
 constexpr std::array<const char*, 19> parameterIDs
     { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase",
@@ -24,7 +32,7 @@ constexpr std::array<const char*, 19> parameterIDs
 constexpr std::array<const char*, 19> parameterNames
     { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order", "Depth",
       "# of Cycles", "Phase (deg)", "Depth Scaling", "Freq Scaling", "Single Curve",
-      "Split Curve", "Upper Half Reversal", "Lower Half Reversal", "Exponential/Log",
+      "Split Curve", "Upper Half Reversal", "Lower Half Reversal", "Exp/Log",
       "Clip Amount", "Clip Threshold", "Cutoff", "Slope" };
 constexpr std::array<float, 19> parameterMinimums
     { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 0.0f, 0.1f, 0.0f, -1.0f, -1.0f,
@@ -288,7 +296,8 @@ void PkDistLookAndFeel::drawToggleButton (juce::Graphics& graphics, juce::Toggle
     graphics.fillEllipse (thumbX, track.getCentreY() - thumbDiameter * 0.5f,
                           thumbDiameter, thumbDiameter);
 
-    const auto labelSwitchGap = button.getName().startsWith ("activeStage") ? 4.0f : 12.0f;
+    const auto labelSwitchGap = button.getName() == "pluginOn" ? 7.0f
+        : (button.getName().startsWith ("activeStage") ? 4.0f : 12.0f);
     auto textArea = bounds.withRight (switchX - labelSwitchGap);
     graphics.setColour (button.findColour (juce::ToggleButton::textColourId));
     graphics.setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
@@ -810,6 +819,26 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     normalizeEveryStageAttachment = std::make_unique<
         juce::AudioProcessorValueTreeState::ButtonAttachment> (
             pluginProcessor.parameters, "normalizeEveryStage", normalizeEveryStageToggle);
+    pluginOnToggle.setButtonText ("Plugin On");
+    pluginOnToggle.setName ("pluginOn");
+    pluginOnToggle.setToggleState (
+        pluginProcessor.parameters.getRawParameterValue ("byps")->load() < 0.5f,
+        juce::dontSendNotification);
+    pluginOnToggle.onClick = [this]
+    {
+        auto* bypass = pluginProcessor.parameters.getParameter ("byps");
+        bypass->setValueNotifyingHost (bypass->convertTo0to1 (
+            pluginOnToggle.getToggleState() ? 0.0f : 1.0f));
+    };
+    addAndMakeVisible (pluginOnToggle);
+    buildTimestampLabel.setText ("Build: " + juce::String (PKDIST_BUILD_TIMESTAMP),
+                                 juce::dontSendNotification);
+    buildTimestampLabel.setName ("buildTimestamp");
+    buildTimestampLabel.setJustificationType (juce::Justification::centredLeft);
+    buildTimestampLabel.setFont (juce::Font (juce::FontOptions (uiFont (16.0f))));
+    addAndMakeVisible (buildTimestampLabel);
+    addAndMakeVisible (saveButton);
+    addAndMakeVisible (loadButton);
     dspLoadLabel.setText ("DSP Load: 0.0%", juce::dontSendNotification);
     dspLoadLabel.setName ("dspLoadReadout");
     dspLoadLabel.setJustificationType (juce::Justification::centredLeft);
@@ -852,6 +881,10 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
             sequenceEditor.setText (pluginProcessor.getTransferCurveStageOrder().size() == 6
                 ? formatTransferCurveStageOrder (pluginProcessor.getTransferCurveStageOrder())
                 : "LEPSCF", juce::dontSendNotification);
+        const auto pluginOn = pluginProcessor.parameters.getRawParameterValue ("byps")
+            ->load (std::memory_order_relaxed) < 0.5f;
+        if (pluginOnToggle.getToggleState() != pluginOn)
+            pluginOnToggle.setToggleState (pluginOn, juce::dontSendNotification);
         dspLoadLabel.setText (prepared.normalizationDiagnostic
             ? "TC normalization fallback"
             : "DSP Load: " + juce::String (pluginProcessor.getDspLoad(), 1) + "%",
@@ -1069,11 +1102,7 @@ void PkDistAudioProcessorEditor::paint (juce::Graphics& graphics)
                                static_cast<float> (header.getBottom() - ui (9)));
     header.removeFromLeft (ui (20));
 
-    auto timestampArea = header.removeFromRight (ui (260));
-    graphics.setColour (juce::Colour (0xffd2d4d6));
-    graphics.setFont (juce::Font (juce::FontOptions (uiFont (20.0f))));
-    graphics.drawText ("Build: " + juce::String (PKDIST_BUILD_TIMESTAMP),
-                       timestampArea, juce::Justification::centredRight);
+    header.removeFromRight (pluginOnToggleWidth() + ui (12));
 
     graphics.setColour (juce::Colour (0xfff2f2f2));
     graphics.setFont (juce::Font (juce::FontOptions (uiFont (24.0f))));
@@ -1087,6 +1116,19 @@ void PkDistAudioProcessorEditor::resized()
     const auto stageColumnGap = ui (12);
     auto area = getLocalBounds().reduced (ui (20));
     area.removeFromTop (ui (62 + 14));
+
+    auto header = getLocalBounds().reduced (ui (28), ui (8)).removeFromTop (ui (62));
+    auto headerControls = header.removeFromRight (pluginOnToggleWidth());
+    const auto pluginToggleHeight = ui (34);
+    const auto pluginToggleY = headerControls.getY()
+        + (ui (62) - pluginToggleHeight) / 2;
+    pluginOnToggle.setBounds (headerControls.withY (pluginToggleY)
+        .withHeight (pluginToggleHeight));
+    auto titleArea = getLocalBounds().reduced (ui (28), ui (8)).removeFromTop (ui (62));
+    titleArea.removeFromLeft (ui (184) + ui (20));
+    titleArea.removeFromRight (pluginOnToggleWidth() + ui (12));
+    buildTimestampLabel.setBounds (titleArea.withY (
+        pluginOnToggle.getBottom() + ui (6)).withHeight (ui (25)));
 
     const auto graphHeight = juce::roundToInt (static_cast<float> (area.getHeight() - gap) * 0.40f);
     const auto controlsHeight = area.getHeight() - gap - graphHeight;
@@ -1361,16 +1403,40 @@ void PkDistAudioProcessorEditor::resized()
     const auto globalButtonHeight = sectionButtonHeight;
     const auto globalButtonGap = ui (6);
     const auto globalButtonsWidth = 2 * globalButtonWidth + globalButtonGap;
-    const auto globalButtonsX = optionsArea.getCentreX() - globalButtonsWidth / 2;
-    const auto globalButtonsY = toggleY + sectionButtonHeight + ui (7);
-
+    const auto sequenceLabelWidth = ui (110);
+    const auto sequenceEditorWidth = ui (84);
+    const auto resetOrderWidth = ui (100);
+    const auto randomOrderWidth = ui (100);
+    const auto sequenceGap = ui (5);
+    const auto sequenceControlsWidth = sequenceLabelWidth + sequenceEditorWidth
+        + resetOrderWidth + randomOrderWidth + 3 * sequenceGap;
+    const auto stageOrderGroupWidth = juce::jmax (sequenceControlsWidth, globalButtonsWidth);
+    const auto optionsGroupWidth = secondColumnX + secondColumnWidth - optionsArea.getX();
     const auto compansionClusterWidth = ui (440);
-    const auto compansionClusterX = optionsArea.getRight() - compansionClusterWidth;
+    const auto presetButtonWidth = ui (100);
+    const auto presetButtonHeight = sectionButtonHeight;
+    const auto panelRightInset = ui (50);
+    const auto freeWidth = optionsArea.getWidth() - panelRightInset - optionsGroupWidth
+        - stageOrderGroupWidth - compansionClusterWidth - presetButtonWidth;
+    const auto groupGap = freeWidth / 3;
+    const auto optionsToStageGap = groupGap * 7 / 10;
+    const auto stageToLevelGap = groupGap * 8 / 10;
+    const auto levelToPresetGap = freeWidth - optionsToStageGap - stageToLevelGap;
+    const auto stageOrderX = optionsArea.getX() + optionsGroupWidth + optionsToStageGap;
+    const auto compansionClusterX = stageOrderX + stageOrderGroupWidth + stageToLevelGap;
+    const auto presetButtonsX = compansionClusterX + compansionClusterWidth
+        + levelToPresetGap;
+    const auto globalButtonsX = stageOrderX + (stageOrderGroupWidth - globalButtonsWidth) / 2;
+    const auto globalButtonsY = toggleY + sectionButtonHeight + ui (7) + ui (6);
     const auto compansionLabelWidth = ui (180);
     const auto compansionValueWidth = ui (82);
     const auto compansionColumnGap = ui (6);
     compansionHeading.setBounds (compansionClusterX, optionsArea.getY() + ui (1),
                                  compansionClusterWidth, ui (20));
+    saveButton.setBounds (presetButtonsX, optionsArea.getY() + ui (1),
+                          presetButtonWidth, presetButtonHeight);
+    loadButton.setBounds (presetButtonsX, saveButton.getBottom() + ui (10),
+                          presetButtonWidth, presetButtonHeight);
     for (size_t i = 0; i < compansionSliders.size(); ++i)
     {
         auto row = juce::Rectangle<int> (
@@ -1387,14 +1453,8 @@ void PkDistAudioProcessorEditor::resized()
                            globalButtonWidth, globalButtonHeight);
     randomizeButton.setBounds (globalButtonsX + globalButtonWidth + globalButtonGap,
                                globalButtonsY, globalButtonWidth, globalButtonHeight);
-    const auto sequenceLabelWidth = ui (110);
-    const auto sequenceEditorWidth = ui (84);
-    const auto resetOrderWidth = ui (100);
-    const auto randomOrderWidth = ui (100);
-    const auto sequenceGap = ui (5);
-    const auto sequenceControlsWidth = sequenceLabelWidth + sequenceEditorWidth
-        + resetOrderWidth + randomOrderWidth + 3 * sequenceGap;
-    auto sequenceX = optionsArea.getCentreX() - sequenceControlsWidth / 2;
+    auto sequenceX = stageOrderX
+        + (stageOrderGroupWidth - sequenceControlsWidth + 1) / 2;
     sequenceLabel.setBounds (sequenceX, toggleY, sequenceLabelWidth, sectionButtonHeight);
     sequenceX += sequenceLabelWidth + sequenceGap;
     sequenceEditor.setBounds (sequenceX, toggleY, sequenceEditorWidth, sectionButtonHeight);

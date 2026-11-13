@@ -29,6 +29,7 @@ public:
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) override;
     using AudioProcessor::processBlock;
+    juce::AudioProcessorParameter* getBypassParameter() const override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override;
@@ -86,6 +87,7 @@ private:
     bool readRandomFractions (std::array<float, 7>& fractions) const noexcept;
 
     std::atomic<float>* amountParameter = nullptr;
+    std::atomic<float>* bypassParameter = nullptr;
     std::array<std::atomic<float>*, 19> curveParameters {};
     std::array<std::atomic<float>*, 4> linearParameters {};
     std::atomic<float>* rmsNormalizeParameter = nullptr;
