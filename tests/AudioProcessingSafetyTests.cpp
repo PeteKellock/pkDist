@@ -339,6 +339,21 @@ int main()
         return 39;
     }
 
+    for (const auto* scalingID : { "sinusoidDepthScaling", "sinusoidFreqScaling" })
+    {
+        const auto* scalingParameter = uiProcessor.parameters.getParameter (scalingID);
+        if (scalingParameter == nullptr
+            || std::abs (scalingParameter->convertFrom0to1 (0.0f) + 1.0f) > 1.0e-6f
+            || std::abs (scalingParameter->convertFrom0to1 (0.5f)) > 1.0e-6f
+            || std::abs (scalingParameter->convertFrom0to1 (1.0f) - 1.0f) > 1.0e-6f
+            || std::abs (uiProcessor.parameters.getRawParameterValue (scalingID)->load()) > 1.0e-6f)
+        {
+            std::cerr << "Sinusoid scaling parameter has an incorrect range or default: "
+                      << scalingID << '\n';
+            return 84;
+        }
+    }
+
     auto* positionParameter = uiProcessor.parameters.getParameter ("linearPosition");
     positionParameter->setValueNotifyingHost (positionParameter->convertTo0to1 (0.75f));
     auto* deviationParameter = uiProcessor.parameters.getParameter ("linearDeviation");
@@ -387,7 +402,7 @@ int main()
                 return 99;
             }
         }
-        if (editor->getWidth() < 1282 || stageGroups[0]->getX() != 12
+        if (editor->getWidth() != 1248 || stageGroups[0]->getX() != 12
             || stageGroups[0]->getX() >= stageGroups[1]->getX()
             || stageGroups[1]->getX() >= stageGroups[2]->getX()
             || stageGroups[2]->getX() >= stageGroups[3]->getX()
@@ -395,24 +410,32 @@ int main()
             || stageGroups[4]->getX() != stageGroups[5]->getX()
             || stageGroups[4]->getY() >= stageGroups[5]->getY()
             || stageGroups[4]->getWidth() != stageGroups[5]->getWidth())
+        {
+            std::cerr << "Stage group geometry width=" << editor->getWidth();
+            for (const auto* group : stageGroups)
+                std::cerr << " [" << group->getX() << ',' << group->getY() << ','
+                          << group->getWidth() << ',' << group->getHeight() << ']';
+            std::cerr << '\n';
             return 99;
+        }
         const auto* defaultTrack = findSlider ("linearPosition");
-        if (defaultTrack == nullptr || defaultTrack->getWidth() < 128
-            || defaultTrack->getWidth() - 10.2 < 117.72)
+        // Curve sliders paint a 2 px inset at each end; check the visible travel.
+        if (defaultTrack == nullptr || defaultTrack->getWidth() - 4 < 117.0)
         {
             std::cerr << "Unexpected default stage track width: "
                       << (defaultTrack != nullptr ? defaultTrack->getWidth() : -1) << '\n';
             return 100;
         }
-        constexpr std::array<const char*, 6> ordinaryTrackIDs
-            { "linearPosition", "singleCurve", "a1", "depth", "clipAmount", "filterCutoffHz" };
+        constexpr std::array<const char*, 8> ordinaryTrackIDs
+            { "linearPosition", "singleCurve", "a1", "depth", "sinusoidDepthScaling",
+              "sinusoidFreqScaling", "clipAmount", "filterCutoffHz" };
         for (const auto* id : ordinaryTrackIDs)
         {
             const auto* slider = findSlider (id);
             const auto* value = findEditableValue (id);
             if (slider == nullptr || value == nullptr
                 || slider->getWidth() != defaultTrack->getWidth()
-                || value->getX() != slider->getX() + slider->getWidth() + 1)
+                || value->getX() != slider->getRight() + 2)
                 return 101;
         }
         for (const auto* id : { "filterCutoffHz", "filterSlope" })
@@ -603,6 +626,14 @@ int main()
             && compansionHeading->getBottom() <= compansionSliders[0]->getY()
             && buttonsAvoidOptions))
         {
+            std::cerr << "Options primary layout failed: width=" << editor->getWidth()
+                      << " buttonsAvoid=" << buttonsAvoidOptions
+                      << " sequenceRight=" << sequenceEditor->getRight()
+                      << " resetOrderX=" << resetOrder->getX()
+                      << " resetRight=" << reset->getRight()
+                      << " randomRight=" << randomize->getRight()
+                      << " compHeadingBottom=" << compansionHeading->getBottom()
+                      << " compSliderY=" << compansionSliders[0]->getY() << '\n';
             return false;
         }
         if (! editor->getLocalBounds().contains (sequenceLabel->getBounds())
@@ -631,21 +662,22 @@ int main()
                 return false;
             }
 
-        constexpr std::array<const char*, 17> standardTrackIDs {
+        constexpr std::array<const char*, 19> standardTrackIDs {
             "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation",
             "singleCurve", "splitCurve", "expLogMix",
             "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase",
-            "clipAmount", "threshold" };
-        constexpr std::array<const char*, 17> standardTrackLabels {
+            "sinusoidDepthScaling", "sinusoidFreqScaling", "clipAmount", "threshold" };
+        constexpr std::array<const char*, 19> standardTrackLabels {
             "Position", "Deviation", "# of Segments", "Max Deviation",
             "Single Curve", "Split Curve", "Exponential/Log",
             "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order",
-            "Depth", "Frequency", "Phase (deg)", "Clip Amount", "Clip Threshold" };
-        constexpr std::array<const char*, 17> widestDisplayedValues {
+            "Depth", "# of Cycles", "Phase (deg)", "Depth Scaling", "Freq Scaling",
+            "Clip Amount", "Clip Threshold" };
+        constexpr std::array<const char*, 19> widestDisplayedValues {
             "0.999", "-1.000", "8", "1.000",
             "-20.00", "-20.00", "100% Log",
             "-1.00", "-1.00", "-1.00", "-1.00", "-1.00",
-            "1.00", "100.00", "180", "1.00", "1.00" };
+            "1.00", "100.00", "180", "1.00", "1.00", "1.00", "1.00" };
         constexpr std::array<const char*, 5> trackSectionNames {
             "Linear", "Exponential/Log", "Polynomial", "Sinusoid", "Clipping" };
         const auto* firstStandardTrack = findSlider (standardTrackIDs[0]);
@@ -653,7 +685,7 @@ int main()
         {
             return false;
         }
-        const auto commonVisibleTrackWidth = firstStandardTrack->getWidth() - 10.2f;
+        const auto commonVisibleTrackWidth = firstStandardTrack->getWidth() - 4.0f;
         for (size_t i = 0; i < standardTrackIDs.size(); ++i)
         {
             const auto* track = findSlider (standardTrackIDs[i]);
@@ -666,23 +698,32 @@ int main()
                     label = candidate;
             const auto section = i < 4 ? size_t { 0 }
                 : (i < 7 ? size_t { 1 } : (i < 12 ? size_t { 2 }
-                : (i < 15 ? size_t { 3 } : size_t { 4 })));
+                : (i < 17 ? size_t { 3 } : size_t { 4 })));
             auto* group = findGroup (trackSectionNames[section]);
             if (track == nullptr || value == nullptr || label == nullptr
                 || group == nullptr
                 || track->getWidth() != firstStandardTrack->getWidth()
-                || std::abs (static_cast<float> (track->getWidth()) - 10.2f
+                || std::abs (static_cast<float> (track->getWidth()) - 4.0f
                              - commonVisibleTrackWidth) > 0.01f
-                || track->getX() - label->getRight() != 1
-                || value->getX() - track->getRight() != 1
-                || label->getX() != group->getX() + 4
-                || value->getRight() > group->getRight() - 4
+                || track->getX() - label->getRight() != 0
+                || value->getX() - track->getRight() != 2
+                || label->getX() != group->getX() + 6
+                || value->getRight() > group->getRight() - 1
                 || juce::GlyphArrangement::getStringWidth (
                        value->getFont(), widestDisplayedValues[i])
-                    > static_cast<float> (value->getWidth() - 4)
-                || label->getRight() >= track->getX()
+                    > static_cast<float> (value->getWidth() - 7)
+                || label->getRight() > track->getX()
                 || track->getRight() >= value->getX())
             {
+                std::cerr << "Stage row failed " << standardTrackIDs[i]
+                          << " tW=" << (track ? track->getWidth() : -1)
+                          << " lx=" << (label ? label->getX() : -1)
+                          << " lr=" << (label ? label->getRight() : -1)
+                          << " tx=" << (track ? track->getX() : -1)
+                          << " tr=" << (track ? track->getRight() : -1)
+                          << " vx=" << (value ? value->getX() : -1)
+                          << " vr=" << (value ? value->getRight() : -1)
+                          << " gr=" << (group ? group->getRight() : -1) << '\n';
                 return false;
             }
         }
@@ -1212,11 +1253,12 @@ int main()
         return 12;
     }
 
-    constexpr std::array<const char*, 19> allSliderIDs
+    constexpr std::array<const char*, 21> allSliderIDs
         { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation",
           "a1", "a2", "a3", "a4", "a5", "singleCurve", "splitCurve",
           "upperHalfReversal", "lowerHalfReversal", "expLogMix", "depth", "frequency",
-          "phase", "clipAmount", "threshold" };
+          "phase", "clipAmount", "threshold", "sinusoidDepthScaling",
+          "sinusoidFreqScaling" };
     constexpr std::array<const char*, 5> sectionNames
         { "Linear", "Exponential/Log", "Polynomial", "Sinusoid", "Clipping" };
     constexpr std::array<const char*, 5> resetButtonNames
@@ -1233,7 +1275,7 @@ int main()
            { "Single Curve", "Split Curve", "Upper Half Reversal", "Lower Half Reversal",
              "Exponential/Log" },
            { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order" },
-           { "Depth", "Frequency", "Phase (deg)", nullptr, nullptr },
+           { "Depth", "# of Cycles", "Phase (deg)", "Depth Scaling", "Freq Scaling" },
            { "Clip Amount", "Clip Threshold", nullptr, nullptr, nullptr } }};
     const auto sectionControlsFit = [&]
     {
@@ -1241,7 +1283,7 @@ int main()
             {{ { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation", nullptr },
                { "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal", "expLogMix" },
                { "a1", "a2", "a3", "a4", "a5" },
-               { "depth", "frequency", "phase", nullptr, nullptr },
+               { "depth", "frequency", "phase", "sinusoidDepthScaling", "sinusoidFreqScaling" },
                { "clipAmount", "threshold", nullptr, nullptr, nullptr } }};
         for (size_t section = 0; section < sectionNames.size(); ++section)
         {
@@ -1377,7 +1419,8 @@ int main()
         || ! sectionRandomizerWorks ("randomizeExponentialLog",
             { "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal", "expLogMix" })
         || ! sectionRandomizerWorks ("randomizePolynomial", { "a1", "a2", "a3", "a4", "a5" })
-        || ! sectionRandomizerWorks ("randomizeSinusoid", { "depth", "frequency", "phase" })
+        || ! sectionRandomizerWorks ("randomizeSinusoid", { "depth", "frequency", "phase",
+            "sinusoidDepthScaling", "sinusoidFreqScaling" })
         || ! sectionRandomizerWorks ("randomizeClipping", { "clipAmount", "threshold" }))
     {
         std::cerr << "A section Rand button changed controls outside its own section.\n";
@@ -1386,10 +1429,12 @@ int main()
 
     constexpr std::array<float, allSliderIDs.size()> sectionResetValues
         { 0.5f, 0.0f, 3.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-          0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.0f };
+          0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.0f,
+          0.0f, 0.0f };
     constexpr std::array<float, allSliderIDs.size()> sectionCustomValues
         { 0.75f, -0.5f, 6.0f, 0.5f, 0.3f, -0.4f, 0.2f, -0.3f, 0.4f,
-          4.0f, 6.0f, 0.75f, 0.25f, 0.8f, 0.6f, 1.5f, 60.0f, 0.8f, 0.6f };
+          4.0f, 6.0f, 0.75f, 0.25f, 0.8f, 0.6f, 1.5f, 60.0f, 0.8f, 0.6f,
+          -0.4f, 0.6f };
     constexpr std::array<const char*, 9> unrelatedSettingIDs
         { "amount", "normalizeTC", "normalizeEveryStage", "rmsNormalize", "removeDc",
           "oversampling4x", "levelIndependence", "compansionAttackMs", "compansionReleaseMs" };
@@ -1458,7 +1503,8 @@ int main()
     const auto polynomialResetWorks = sectionResetWorks (
         "resetPolynomial", { "a1", "a2", "a3", "a4", "a5" }, false);
     const auto sinusoidResetWorks = sectionResetWorks (
-        "resetSinusoid", { "depth", "frequency", "phase" }, false);
+        "resetSinusoid", { "depth", "frequency", "phase", "sinusoidDepthScaling",
+            "sinusoidFreqScaling" }, false);
     const auto clippingResetWorks = sectionResetWorks (
         "resetClipping", { "clipAmount", "threshold" }, false);
     if (! linearResetWorks || ! exponentialResetWorks || ! polynomialResetWorks

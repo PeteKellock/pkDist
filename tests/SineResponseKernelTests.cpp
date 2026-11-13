@@ -185,9 +185,18 @@ bool nearWaveform (const std::array<float, pointCount>& a,
                    const std::array<float, pointCount>& b, float tolerance)
 {
     auto maxError = 0.0f;
+    size_t maxIndex = 0;
     for (size_t i = 0; i < pointCount; ++i)
-        maxError = juce::jmax (maxError, std::abs (a[i] - b[i]));
-    std::cout << "Live/kernel graph max waveform error: " << maxError << '\n';
+    {
+        const auto error = std::abs (a[i] - b[i]);
+        if (error > maxError)
+        {
+            maxError = error;
+            maxIndex = i;
+        }
+    }
+    std::cout << "Live/kernel graph max waveform error: " << maxError
+              << " at " << maxIndex << " (" << a[maxIndex] << " vs " << b[maxIndex] << ")\n";
     return maxError <= tolerance;
 }
 

@@ -192,9 +192,9 @@ private:
     juce::Slider amountSlider;
     juce::Label amountLabel;
     EditableValueLabel amountValueLabel;
-    std::array<juce::Slider, 18> sliders;
-    std::array<juce::Label, 18> parameterLabels;
-    std::array<EditableValueLabel, 18> valueLabels;
+    std::array<juce::Slider, 19> sliders;
+    std::array<juce::Label, 19> parameterLabels;
+    std::array<EditableValueLabel, 19> valueLabels;
     std::array<juce::Slider, 4> linearSliders;
     std::array<juce::Label, 4> linearLabels;
     std::array<EditableValueLabel, 4> linearValueLabels;
@@ -231,7 +231,7 @@ private:
     juce::TextButton resetSequenceButton { "Reset Order" };
     juce::TextButton randomizeSequenceButton { "Rand Order" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> amountAttachment;
-    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 18> sliderAttachments;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 19> sliderAttachments;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> rmsAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> dcAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> oversamplingAttachment;

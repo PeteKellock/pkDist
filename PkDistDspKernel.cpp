@@ -3,7 +3,7 @@
 #include <cstring>
 #include <limits>
 
-std::array<float, 15> PkDistDspKernel::getCurveValues (const TransferCurveParameters& p)
+std::array<float, 17> PkDistDspKernel::getCurveValues (const TransferCurveParameters& p)
 {
     return { static_cast<float> (p.a1), static_cast<float> (p.a2),
              static_cast<float> (p.a3),
@@ -12,7 +12,9 @@ std::array<float, 15> PkDistDspKernel::getCurveValues (const TransferCurveParame
              static_cast<float> (p.phaseDegrees), static_cast<float> (p.clippingAmount),
              static_cast<float> (p.threshold), static_cast<float> (p.singleCurve),
              static_cast<float> (p.splitCurve), static_cast<float> (p.upperHalfReversal),
-             static_cast<float> (p.lowerHalfReversal), static_cast<float> (p.expLogMix) };
+             static_cast<float> (p.lowerHalfReversal), static_cast<float> (p.expLogMix),
+             static_cast<float> (p.sinusoidDepthScaling),
+             static_cast<float> (p.sinusoidFrequencyScaling) };
 }
 
 void PkDistDspKernel::FilterBank::configure (double cutoff, int slope, double rate) noexcept
@@ -393,6 +395,10 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 highRateParameters.upperHalfReversal = oversampledCurveSmoothers[12].getNextValue();
                 highRateParameters.lowerHalfReversal = oversampledCurveSmoothers[13].getNextValue();
                 highRateParameters.expLogMix = oversampledCurveSmoothers[14].getNextValue();
+                highRateParameters.sinusoidDepthScaling
+                    = oversampledCurveSmoothers[15].getNextValue();
+                highRateParameters.sinusoidFrequencyScaling
+                    = oversampledCurveSmoothers[16].getNextValue();
                 highRateParameters.linearMode = targets.curve.linearMode;
                 highRateParameters.linearPosition = targets.curve.linearPosition;
                 highRateParameters.linearDeviation = targets.curve.linearDeviation;
@@ -457,6 +463,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             current.upperHalfReversal = smoothedCurveParameters[12].getNextValue();
             current.lowerHalfReversal = smoothedCurveParameters[13].getNextValue();
             current.expLogMix = smoothedCurveParameters[14].getNextValue();
+            current.sinusoidDepthScaling = smoothedCurveParameters[15].getNextValue();
+            current.sinusoidFrequencyScaling = smoothedCurveParameters[16].getNextValue();
             current.linearMode = targets.curve.linearMode;
             current.linearPosition = targets.curve.linearPosition;
             current.linearDeviation = targets.curve.linearDeviation;

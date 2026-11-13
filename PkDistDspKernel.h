@@ -53,7 +53,7 @@ private:
         float process (float input, size_t channel) noexcept;
     };
 
-    static std::array<float, 15> getCurveValues (const TransferCurveParameters& parameters);
+    static std::array<float, 17> getCurveValues (const TransferCurveParameters& parameters);
     static float evaluateChainSample (float input, const PreparedTransferCurve& prepared,
                                       FilterBank& filter, size_t channel,
                                       bool useSmoothedCurve, const TransferCurveParameters* smoothed,
@@ -63,8 +63,8 @@ private:
     void beginPreparedTransition (const PreparedTransferCurve& snapshot,
                                  float normalizationGain) noexcept;
 
-    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 15> smoothedCurveParameters;
-    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 15> oversampledCurveSmoothers;
+    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 17> smoothedCurveParameters;
+    std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>, 17> oversampledCurveSmoothers;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedAmount;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedNormalizationGain;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedDcMix;

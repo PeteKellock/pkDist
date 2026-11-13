@@ -7,13 +7,14 @@
 
 namespace
 {
-constexpr std::array<const char*, 17> curveParameterIDs
+constexpr std::array<const char*, 19> curveParameterIDs
     { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount",
       "threshold", "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal",
-      "expLogMix", "filterCutoffHz", "filterSlope" };
+      "expLogMix", "filterCutoffHz", "filterSlope", "sinusoidDepthScaling",
+      "sinusoidFreqScaling" };
 constexpr std::array<const char*, 4> linearParameterIDs
     { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
-constexpr size_t preparedMailboxSize = 61;
+constexpr size_t preparedMailboxSize = 63;
 
 bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -26,6 +27,8 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
         && sameFloat (a.a4, b.a4) && sameFloat (a.a5, b.a5)
         && sameFloat (a.depth, b.depth) && sameFloat (a.frequency, b.frequency)
         && sameFloat (a.phaseDegrees, b.phaseDegrees)
+        && sameFloat (a.sinusoidDepthScaling, b.sinusoidDepthScaling)
+        && sameFloat (a.sinusoidFrequencyScaling, b.sinusoidFrequencyScaling)
         && sameFloat (a.clippingAmount, b.clippingAmount)
         && sameFloat (a.threshold, b.threshold)
         && sameFloat (a.singleCurve, b.singleCurve)
@@ -48,9 +51,9 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
         && a.activeStages == b.activeStages;
 }
 
-std::array<float, 28> getCurveValues (const TransferCurveParameters& p)
+std::array<float, 30> getCurveValues (const TransferCurveParameters& p)
 {
-    std::array<float, 28> values { static_cast<float> (p.a1), static_cast<float> (p.a2),
+    std::array<float, 30> values { static_cast<float> (p.a1), static_cast<float> (p.a2),
              static_cast<float> (p.a3),
              static_cast<float> (p.a4), static_cast<float> (p.a5),
              static_cast<float> (p.depth), static_cast<float> (p.frequency),
@@ -59,9 +62,12 @@ std::array<float, 28> getCurveValues (const TransferCurveParameters& p)
              static_cast<float> (p.splitCurve), static_cast<float> (p.upperHalfReversal),
              static_cast<float> (p.lowerHalfReversal), static_cast<float> (p.expLogMix),
              static_cast<float> (p.linearPosition), static_cast<float> (p.linearDeviation),
-             static_cast<float> (p.linearSegments), static_cast<float> (p.linearMaxDeviation) };
+             static_cast<float> (p.linearSegments), static_cast<float> (p.linearMaxDeviation),
+             0.0f, 0.0f };
     values[26] = static_cast<float> (p.filterCutoffHz);
     values[27] = static_cast<float> (p.filterSlopeDbPerOctave);
+    values[28] = static_cast<float> (p.sinusoidDepthScaling);
+    values[29] = static_cast<float> (p.sinusoidFrequencyScaling);
     for (size_t i = 0; i < p.linearRandomFractions.size(); ++i)
         values[19 + i] = static_cast<float> (p.linearRandomFractions[i]);
     return values;
@@ -216,7 +222,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
         juce::ParameterID { "filterCutoffHz", 1 }, "Filter Cutoff", filterCutoffRange,
         20000.0f));
     addFloat ("filterSlope", "Filter Slope", 6.0f, 48.0f, 6.0f, 6.0f);
-    addFloat ("sinusoidFreqMod", "Sinusoid Frequency Modulation", 0.0f, 1.0f, 0.01f, 0.0f);
+    addFloat ("sinusoidDepthScaling", "Sinusoid Depth Scaling", -1.0f, 1.0f, 0.01f, 0.0f);
+    addFloat ("sinusoidFreqScaling", "Sinusoid Frequency Scaling", -1.0f, 1.0f, 0.01f, 0.0f);
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "compansionAttackMs", 1 }, "Compansion Attack", attackRange, 5.0f));
     layout.add (std::make_unique<juce::AudioParameterFloat> (
@@ -361,6 +368,11 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
     p.filterCutoffHz = curveParameters[15]->load (std::memory_order_relaxed);
     p.filterSlopeDbPerOctave = juce::roundToInt (
         curveParameters[16]->load (std::memory_order_relaxed));
+    const auto depthScaling = curveParameters[17]->load (std::memory_order_relaxed);
+    const auto frequencyScaling = curveParameters[18]->load (std::memory_order_relaxed);
+    p.sinusoidDepthScaling = std::abs (depthScaling) < 1.0e-6f ? 0.0 : depthScaling;
+    p.sinusoidFrequencyScaling = std::abs (frequencyScaling) < 1.0e-6f
+        ? 0.0 : frequencyScaling;
     p.linearMode = linearRandomMode.load (std::memory_order_acquire)
         ? LinearCurveMode::random : LinearCurveMode::twoSegment;
     p.linearPosition = linearParameters[0]->load (std::memory_order_relaxed);
@@ -607,7 +619,7 @@ void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurvePara
     const auto values = getCurveValues (p);
     for (size_t i = 0; i < values.size(); ++i)
         normalizationMailbox[i].store (values[i], std::memory_order_seq_cst);
-    constexpr auto orderOffset = size_t { 28 };
+    constexpr auto orderOffset = size_t { 30 };
     constexpr auto activeOffset = orderOffset + 6;
     for (size_t i = 0; i < p.stageOrder.size(); ++i)
         normalizationMailbox[orderOffset + i].store (static_cast<float> (p.stageOrder[i]),
@@ -632,7 +644,7 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     if (before == 0 || (before & 1u) != 0)
         return false;
 
-    std::array<float, 40> values {};
+    std::array<float, 42> values {};
     for (size_t i = 0; i < values.size(); ++i)
         values[i] = normalizationMailbox[i].load (std::memory_order_seq_cst);
     const auto rmsEnabled = normalizationMailboxRmsEnabled.load (std::memory_order_seq_cst);
@@ -671,7 +683,9 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     p.rmsNormalize = rmsEnabled;
     p.normalizeTC = normalizeTC;
     p.normalizeEveryStage = normalizeEveryStage;
-    constexpr auto orderOffset = size_t { 28 };
+    p.sinusoidDepthScaling = values[28];
+    p.sinusoidFrequencyScaling = values[29];
+    constexpr auto orderOffset = size_t { 30 };
     constexpr auto activeOffset = orderOffset + 6;
     for (size_t i = 0; i < p.stageOrder.size(); ++i)
         p.stageOrder[i] = static_cast<TransferCurveStage> (
@@ -753,7 +767,9 @@ bool PkDistAudioProcessor::readPreparedSnapshot (PreparedTransferCurve& snapshot
             p.linearRandomFractions[i] = unpackDouble (values[19 + i]);
         p.filterCutoffHz = unpackDouble (values[26]);
         p.filterSlopeDbPerOctave = juce::roundToInt (unpackDouble (values[27]));
-        auto index = size_t { 28 };
+        p.sinusoidDepthScaling = unpackDouble (values[28]);
+        p.sinusoidFrequencyScaling = unpackDouble (values[29]);
+        auto index = size_t { 30 };
         for (auto& stage : snapshot.stages)
         {
             stage.scale = unpackDouble (values[index++]);
@@ -1006,10 +1022,11 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         parameters.replaceState (restoredState);
         if (isLegacyOrder || ! hasSixStageOrder)
         {
-            for (const auto& defaultValue : std::array<std::pair<const char*, float>, 3> {
+            for (const auto& defaultValue : std::array<std::pair<const char*, float>, 4> {
                      std::pair { "filterCutoffHz", 20000.0f },
                      std::pair { "filterSlope", 6.0f },
-                     std::pair { "sinusoidFreqMod", 0.0f } })
+                     std::pair { "sinusoidDepthScaling", 0.0f },
+                     std::pair { "sinusoidFreqScaling", 0.0f } })
             {
                 if (auto* parameter = parameters.getParameter (defaultValue.first))
                     parameter->setValueNotifyingHost (

@@ -190,6 +190,8 @@ struct TransferCurveParameters
     double depth = 0.0;
     double frequency = 0.0;
     double phaseDegrees = 0.0;
+    double sinusoidDepthScaling = 0.0;
+    double sinusoidFrequencyScaling = 0.0;
     double clippingAmount = 0.0;
     double threshold = 0.0;
     double filterCutoffHz = 20000.0;
@@ -339,10 +341,32 @@ inline double evaluatePolynomialStage (double x, const TransferCurveParameters& 
     return p.a1 * x + p.a2 * x2 + p.a3 * x2 * x + p.a4 * x4 + p.a5 * x4 * x;
 }
 
+inline double sinusoidDepthMultiplier (double x, double depthScaling)
+{
+    const auto u = std::clamp (x, -1.0, 1.0);
+    const auto d = std::clamp (depthScaling, -1.0, 1.0);
+    return 1.0 - (std::abs (d) + d * u) * 0.5;
+}
+
+inline double sinusoidPhase (double x, const TransferCurveParameters& p)
+{
+    const auto u = std::clamp (x, -1.0, 1.0);
+    const auto scaling = std::clamp (p.sinusoidFrequencyScaling, -1.0, 1.0);
+    const auto phasePosition = u - scaling * u * u * 0.5
+        + (x - u) * (1.0 - scaling * u);
+    return p.phaseDegrees * (transferCurvePi / 180.0)
+        + transferCurvePi * p.frequency * phasePosition;
+}
+
 inline double evaluateSinusoidStage (double x, const TransferCurveParameters& p)
 {
-    const auto phase = p.phaseDegrees * (transferCurvePi / 180.0);
-    return x + p.depth * std::sin (transferCurvePi * p.frequency * x + phase);
+    const auto phaseRadians = p.phaseDegrees * (transferCurvePi / 180.0);
+    if (std::abs (p.sinusoidDepthScaling) < 1.0e-6
+        && std::abs (p.sinusoidFrequencyScaling) < 1.0e-6)
+        return x + p.depth * std::sin (transferCurvePi * p.frequency * x + phaseRadians);
+
+    return x + p.depth * sinusoidDepthMultiplier (x, p.sinusoidDepthScaling)
+        * std::sin (sinusoidPhase (x, p));
 }
 
 inline double evaluateClippingStage (double x, const TransferCurveParameters& p)

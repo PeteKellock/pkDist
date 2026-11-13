@@ -231,6 +231,83 @@ int main()
             }
     }
 
+    auto scaledSinusoid = identity;
+    scaledSinusoid.depth = 0.73;
+    scaledSinusoid.frequency = 3.0;
+    scaledSinusoid.phaseDegrees = 23.0;
+    for (const auto x : { -1.2, -1.0, -0.37, 0.0, 0.42, 1.0, 1.2 })
+    {
+        const auto legacy = x + scaledSinusoid.depth * std::sin (
+            transferCurvePi * scaledSinusoid.frequency * x
+            + scaledSinusoid.phaseDegrees * transferCurvePi / 180.0);
+        if (evaluateSinusoidStage (x, scaledSinusoid) != legacy)
+            return 68;
+    }
+
+    scaledSinusoid.sinusoidDepthScaling = -1.0;
+    if (sinusoidDepthMultiplier (-1.0, -1.0) != 0.0
+        || sinusoidDepthMultiplier (1.0, -1.0) != 1.0)
+        return 69;
+    scaledSinusoid.sinusoidDepthScaling = 1.0;
+    if (sinusoidDepthMultiplier (-1.0, 1.0) != 1.0
+        || sinusoidDepthMultiplier (1.0, 1.0) != 0.0
+        || sinusoidDepthMultiplier (-1.2, 1.0) != 1.0
+        || sinusoidDepthMultiplier (1.2, 1.0) != 0.0)
+        return 70;
+
+    scaledSinusoid.sinusoidDepthScaling = 0.0;
+    scaledSinusoid.sinusoidFrequencyScaling = -1.0;
+    const auto phaseAtZero = sinusoidPhase (0.0, scaledSinusoid);
+    if (! near (sinusoidPhase (-1.0, scaledSinusoid) - phaseAtZero,
+                -transferCurvePi * scaledSinusoid.frequency * 0.5, 1.0e-12)
+        || ! near (sinusoidPhase (1.0, scaledSinusoid) - phaseAtZero,
+                   transferCurvePi * scaledSinusoid.frequency * 1.5, 1.0e-12)
+        || ! near (sinusoidPhase (1.0, scaledSinusoid)
+                       - sinusoidPhase (-1.0, scaledSinusoid),
+                   transferCurvePi * scaledSinusoid.frequency * 2.0, 1.0e-12))
+        return 71;
+    scaledSinusoid.sinusoidFrequencyScaling = 1.0;
+    if (! near (sinusoidPhase (-1.0, scaledSinusoid)
+                       - sinusoidPhase (0.0, scaledSinusoid),
+                   -transferCurvePi * scaledSinusoid.frequency * 1.5, 1.0e-12)
+        || ! near (sinusoidPhase (1.0, scaledSinusoid)
+                       - sinusoidPhase (0.0, scaledSinusoid),
+                   transferCurvePi * scaledSinusoid.frequency * 0.5, 1.0e-12)
+        || ! near (sinusoidPhase (1.0, scaledSinusoid)
+                       - sinusoidPhase (-1.0, scaledSinusoid),
+                   transferCurvePi * scaledSinusoid.frequency * 2.0, 1.0e-12))
+        return 72;
+    for (const auto scaling : { -1.0, 1.0 })
+    {
+        scaledSinusoid.sinusoidFrequencyScaling = scaling;
+        for (const auto edge : { -1.0, 1.0 })
+        {
+            const auto epsilon = 1.0e-8;
+            const auto left = sinusoidPhase (edge - epsilon, scaledSinusoid);
+            const auto at = sinusoidPhase (edge, scaledSinusoid);
+            const auto right = sinusoidPhase (edge + epsilon, scaledSinusoid);
+            if (std::abs (left - at) > 1.0e-6 || std::abs (right - at) > 1.0e-6
+                || std::abs ((at - left) - (right - at)) > 1.0e-6)
+                return 73;
+        }
+    }
+
+    auto scaledForNormalization = normalizedCase;
+    scaledForNormalization.sinusoidDepthScaling = -0.55;
+    scaledForNormalization.sinusoidFrequencyScaling = 0.7;
+    for (const auto normalize : { false, true })
+    {
+        scaledForNormalization.normalizeTC = normalize;
+        scaledForNormalization.normalizeEveryStage = normalize;
+        const auto prepared = prepareTransferCurve (scaledForNormalization, 100 + normalize);
+        for (int i = 0; i <= 1024; ++i)
+        {
+            const auto x = -1.0 + 2.0 * i / 1024.0;
+            if (! std::isfinite (evaluatePreparedTransferCurve (x, prepared)))
+                return 74;
+        }
+    }
+
     polySinu.depth = 0.0;
     const auto expectedZeroDepth = (1.0 - clipBlend) * polynomial
                                  + clipBlend * std::clamp (polynomial, -clipThreshold,

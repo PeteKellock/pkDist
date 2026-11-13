@@ -86,7 +86,7 @@ private:
     bool readRandomFractions (std::array<float, 7>& fractions) const noexcept;
 
     std::atomic<float>* amountParameter = nullptr;
-    std::array<std::atomic<float>*, 17> curveParameters {};
+    std::array<std::atomic<float>*, 19> curveParameters {};
     std::array<std::atomic<float>*, 4> linearParameters {};
     std::atomic<float>* rmsNormalizeParameter = nullptr;
     std::atomic<float>* removeDcParameter = nullptr;
@@ -97,7 +97,7 @@ private:
     std::atomic<float>* compansionAttackParameter = nullptr;
     std::atomic<float>* compansionReleaseParameter = nullptr;
 
-    std::array<std::atomic<float>, 40> normalizationMailbox {};
+    std::array<std::atomic<float>, 42> normalizationMailbox {};
     std::atomic<bool> normalizationMailboxRmsEnabled { false };
     std::atomic<bool> normalizationMailboxLinearRandomMode { false };
     std::atomic<bool> normalizationMailboxTCEnabled { false };
@@ -105,7 +105,7 @@ private:
     std::atomic<uint64_t> mailboxSequence { 0 };
     std::atomic<uint32_t> stageOrderPacked { 0x2c688u };
     std::atomic<uint32_t> activeStagesMask { 0x1fu };
-    std::array<std::atomic<uint64_t>, 61> preparedMailbox {};
+    std::array<std::atomic<uint64_t>, 63> preparedMailbox {};
     std::atomic<uint64_t> preparedMailboxSequence { 0 };
     std::atomic<float> computedNormalizationGain { 1.0f };
     std::atomic<uint64_t> computedNormalizationSequence { 0 };
