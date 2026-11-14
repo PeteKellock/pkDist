@@ -1429,7 +1429,9 @@ void PkDistAudioProcessorEditor::resized()
     const auto presetButtonsX = compansionClusterX + compansionClusterWidth
         + levelToPresetGap;
     const auto globalButtonsX = stageOrderX + (stageOrderGroupWidth - globalButtonsWidth) / 2;
-    const auto globalButtonsY = toggleY + sectionButtonHeight + ui (7) + ui (6);
+    const auto originalLowerRowY = toggleY + sectionButtonHeight + ui (7) + ui (6);
+    const auto globalButtonsY = toggleY;
+    const auto sequenceY = originalLowerRowY + 8;
     const auto compansionLabelWidth = ui (180);
     const auto compansionValueWidth = ui (82);
     const auto compansionColumnGap = ui (6);
@@ -1457,13 +1459,15 @@ void PkDistAudioProcessorEditor::resized()
                                globalButtonsY, globalButtonWidth, globalButtonHeight);
     auto sequenceX = stageOrderX
         + (stageOrderGroupWidth - sequenceControlsWidth + 1) / 2;
-    sequenceLabel.setBounds (sequenceX, toggleY, sequenceLabelWidth, sectionButtonHeight);
-    sequenceX += sequenceLabelWidth + sequenceGap;
-    sequenceEditor.setBounds (sequenceX, toggleY, sequenceEditorWidth, sectionButtonHeight);
-    sequenceX += sequenceEditorWidth + sequenceGap;
-    resetSequenceButton.setBounds (sequenceX, toggleY, resetOrderWidth, sectionButtonHeight);
+    const auto pairShift = ui (5);
+    sequenceLabel.setBounds (sequenceX + pairShift, sequenceY,
+                             sequenceLabelWidth, sectionButtonHeight);
+    sequenceEditor.setBounds (sequenceX + sequenceLabelWidth + sequenceGap - pairShift,
+                              sequenceY, sequenceEditorWidth, sectionButtonHeight);
+    sequenceX += sequenceLabelWidth + sequenceGap + sequenceEditorWidth + sequenceGap;
+    resetSequenceButton.setBounds (sequenceX, sequenceY, resetOrderWidth, sectionButtonHeight);
     sequenceX += resetOrderWidth + sequenceGap;
-    randomizeSequenceButton.setBounds (sequenceX, toggleY, randomOrderWidth,
+    randomizeSequenceButton.setBounds (sequenceX, sequenceY, randomOrderWidth,
                                        sectionButtonHeight);
 }
 
