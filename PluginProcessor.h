@@ -93,8 +93,7 @@ private:
     std::array<std::atomic<float>*, 19> curveParameters {};
     std::array<std::atomic<float>*, 4> linearParameters {};
     std::array<std::atomic<float>*, 6> activeStageParameters {};
-    std::array<juce::RangedAudioParameter*, 6> stageOrderParameters {};
-    std::atomic_flag stageOrderParameterSyncInProgress = ATOMIC_FLAG_INIT;
+    juce::RangedAudioParameter* stageOrderParameter = nullptr;
     std::atomic<float>* rmsNormalizeParameter = nullptr;
     std::atomic<float>* removeDcParameter = nullptr;
     std::atomic<float>* oversamplingParameter = nullptr;

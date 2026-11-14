@@ -27,6 +27,7 @@ enum class TransferCurveStage : uint8_t
 };
 
 using TransferCurveStageOrder = std::array<TransferCurveStage, 6>;
+constexpr int transferCurveStageOrderPermutationCount = 720;
 constexpr TransferCurveStageOrder defaultTransferCurveStageOrder {
     TransferCurveStage::linear, TransferCurveStage::exponentialLog,
     TransferCurveStage::polynomial, TransferCurveStage::sinusoid,
@@ -143,6 +144,68 @@ inline std::string formatTransferCurveStageOrder (const TransferCurveStageOrder&
     for (const auto stage : order)
         text.push_back (transferCurveStageLetter (stage));
     return text;
+}
+
+constexpr std::array<int, 6> transferCurveStageOrderFactorials { 120, 24, 6, 2, 1, 1 };
+
+constexpr int rankTransferCurveStageOrder (const TransferCurveStageOrder& order) noexcept
+{
+    if (! isValidTransferCurveStageOrder (order))
+        return 0;
+
+    auto remaining = std::array<int, 6> { 0, 1, 2, 3, 4, 5 };
+    auto remainingCount = size_t { 6 };
+    auto rank = 0;
+    for (size_t position = 0; position < order.size(); ++position)
+    {
+        const auto stage = static_cast<int> (order[position]);
+        auto selected = size_t { 0 };
+        while (selected < remainingCount && remaining[selected] != stage)
+            ++selected;
+        if (selected >= remainingCount)
+            return 0;
+        rank += static_cast<int> (selected) * transferCurveStageOrderFactorials[position];
+        for (auto i = selected; i + 1 < remainingCount; ++i)
+            remaining[i] = remaining[i + 1];
+        --remainingCount;
+    }
+    return rank;
+}
+
+constexpr TransferCurveStageOrder unrankTransferCurveStageOrder (int rank) noexcept
+{
+    auto remaining = std::array<TransferCurveStage, 6> {
+        TransferCurveStage::linear, TransferCurveStage::exponentialLog,
+        TransferCurveStage::polynomial, TransferCurveStage::sinusoid,
+        TransferCurveStage::clipping, TransferCurveStage::filterLowPass };
+    auto remainingCount = size_t { 6 };
+    auto remainder = std::clamp (rank, 0, transferCurveStageOrderPermutationCount - 1);
+    auto order = TransferCurveStageOrder {};
+    for (size_t position = 0; position < order.size(); ++position)
+    {
+        const auto factorial = transferCurveStageOrderFactorials[position];
+        const auto selected = static_cast<size_t> (remainder / factorial);
+        remainder %= factorial;
+        order[position] = remaining[selected];
+        for (auto i = selected; i + 1 < remainingCount; ++i)
+            remaining[i] = remaining[i + 1];
+        --remainingCount;
+    }
+    return order;
+}
+
+inline int decodeNormalizedTransferCurveStageOrder (double value) noexcept
+{
+    const auto clamped = std::clamp (value, 0.0, 1.0);
+    return static_cast<int> (std::floor (clamped * (transferCurveStageOrderPermutationCount - 1)
+                                         + 0.5));
+}
+
+constexpr double encodeNormalizedTransferCurveStageOrder (int index) noexcept
+{
+    return static_cast<double> (std::clamp (
+        index, 0, transferCurveStageOrderPermutationCount - 1))
+        / static_cast<double> (transferCurveStageOrderPermutationCount - 1);
 }
 
 constexpr uint32_t encodeTransferCurveStageOrder (const TransferCurveStageOrder& order) noexcept

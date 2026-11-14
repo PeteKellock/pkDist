@@ -16,10 +16,7 @@ constexpr std::array<const char*, 4> linearParameterIDs
     { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
 constexpr std::array<const char*, 6> activeStageParameterIDs
     { "activeLinear", "activeExponentialLog", "activePolynomial", "activeSinusoid", "activeClipping", "activeFilter" };
-constexpr std::array<const char*, 6> stageOrderParameterIDs
-    { "stageOrder1", "stageOrder2", "stageOrder3", "stageOrder4", "stageOrder5", "stageOrder6" };
 constexpr size_t preparedMailboxSize = 63;
-float stageOrderValue (TransferCurveStage stage) noexcept { return static_cast<float> (stage) * 0.2f; }
 
 bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
 {
@@ -136,6 +133,8 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     levelIndependenceParameter = parameters.getRawParameterValue ("levelIndependence");
     compansionAttackParameter = parameters.getRawParameterValue ("compansionAttackMs");
     compansionReleaseParameter = parameters.getRawParameterValue ("compansionReleaseMs");
+    stageOrderParameter = dynamic_cast<juce::RangedAudioParameter*> (
+        parameters.getParameter ("stageOrder"));
 
     for (size_t i = 0; i < curveParameterIDs.size(); ++i)
         curveParameters[i] = parameters.getRawParameterValue (curveParameterIDs[i]);
@@ -143,9 +142,8 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     for (size_t i = 0; i < 6; ++i)
     {
         activeStageParameters[i] = parameters.getRawParameterValue (activeStageParameterIDs[i]);
-        stageOrderParameters[i] = parameters.getParameter (stageOrderParameterIDs[i]);
-        parameters.addParameterListener (stageOrderParameterIDs[i], this);
     }
+    parameters.addParameterListener ("stageOrder", this);
     parameters.addParameterListener ("pluginOn", this);
     for (size_t i = 0; i < linearParameterIDs.size(); ++i)
     {
@@ -167,8 +165,7 @@ PkDistAudioProcessor::~PkDistAudioProcessor()
 {
     for (const auto* parameterID : linearParameterIDs)
         parameters.removeParameterListener (parameterID, this);
-    for (const auto* parameterID : stageOrderParameterIDs)
-        parameters.removeParameterListener (parameterID, this);
+    parameters.removeParameterListener ("stageOrder", this);
     parameters.removeParameterListener ("pluginOn", this);
     parameters.removeParameterListener ("compansionAttackMs", this);
     parameters.removeParameterListener ("compansionReleaseMs", this);
@@ -227,24 +224,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     b ("normalizeEveryStage", "Normalize Multiple TC Stages", false);
     b ("rmsNormalize", "RMS Level Compensation", false);
     b ("removeDc", "Remove DC", false);
-    for (size_t i = 0; i < 6; ++i)
-    {
-        const auto id = juce::String ("stageOrder") + juce::String (static_cast<int> (i + 1));
-        const auto name = juce::String ("Stage Order #") + juce::String (static_cast<int> (i + 1));
-        juce::AudioParameterFloatAttributes attrs;
-        attrs = attrs.withStringFromValueFunction ([] (float v, int)
+    auto stageOrderAttributes = juce::AudioParameterIntAttributes()
+        .withStringFromValueFunction ([] (int index, int maximumLength)
         {
-            constexpr char letters[] = "LEPSCF";
-            return juce::String::charToString (letters[juce::jlimit (0, 5, juce::roundToInt (v * 5))]);
-        }).withValueFromStringFunction ([] (const juce::String& text)
+            const auto text = juce::String (formatTransferCurveStageOrder (
+                unrankTransferCurveStageOrder (index)));
+            return maximumLength > 0 ? text.substring (0, maximumLength) : text;
+        })
+        .withValueFromStringFunction ([] (const juce::String& text)
         {
-            constexpr char letters[] = "LEPSCF";
-            const auto index = juce::String (letters).indexOfChar (text.trim().toUpperCase()[0]);
-            return index < 0 ? 0.0f : static_cast<float> (index) * .2f;
+            auto order = defaultTransferCurveStageOrder;
+            if (parseTransferCurveStageOrder (text.toStdString(), order))
+                return rankTransferCurveStageOrder (order);
+            return juce::jlimit (0, transferCurveStageOrderPermutationCount - 1,
+                                 text.getIntValue());
         });
-        layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name,
-            juce::NormalisableRange<float> { 0, 1, .2f }, static_cast<float> (i) * .2f, attrs));
-    }
+    layout.add (std::make_unique<juce::AudioParameterInt> (
+        juce::ParameterID { "stageOrder", 1 }, "Stage Order", 0,
+        transferCurveStageOrderPermutationCount - 1, 0, stageOrderAttributes));
     f ("levelIndependence", "LI - Compansion Ratio", 0, 1, 0, 0);
     f ("compansionAttackMs", "LI - Attack", 1, 1000, 0, 5, logarithmic (1, 1000), true);
     f ("compansionReleaseMs", "LI - Release", 1, 1000, 0, 150, logarithmic (1, 1000), true);
@@ -417,13 +414,14 @@ TransferCurveStageOrder PkDistAudioProcessor::getTransferCurveStageOrder() const
 bool PkDistAudioProcessor::setTransferCurveStageOrder (const TransferCurveStageOrder& order) noexcept
 {
     if (! isValidTransferCurveStageOrder (order)) return false;
-    stageOrderPacked.store (encodeTransferCurveStageOrder (order), std::memory_order_release);
-    if (! stageOrderParameterSyncInProgress.test_and_set (std::memory_order_acquire))
-    {
-        for (size_t i = 0; i < order.size(); ++i)
-            stageOrderParameters[i]->setValueNotifyingHost (stageOrderParameters[i]->convertTo0to1 (stageOrderValue (order[i])));
-        stageOrderParameterSyncInProgress.clear (std::memory_order_release);
-    }
+    const auto packed = encodeTransferCurveStageOrder (order);
+    if (stageOrderPacked.load (std::memory_order_relaxed) != packed)
+        stageOrderPacked.store (packed, std::memory_order_release);
+
+    const auto index = rankTransferCurveStageOrder (order);
+    if (decodeNormalizedTransferCurveStageOrder (stageOrderParameter->getValue()) != index)
+        stageOrderParameter->setValueNotifyingHost (
+            static_cast<float> (encodeNormalizedTransferCurveStageOrder (index)));
     return true;
 }
 
@@ -499,27 +497,15 @@ void PkDistAudioProcessor::parameterChanged (const juce::String& parameterID, fl
 
     if (parameterID == "pluginOn")
     { if (invertedBypassParameter != nullptr) invertedBypassParameter->pluginOnChanged (newValue); return; }
-    for (size_t i = 0; i < stageOrderParameterIDs.size(); ++i)
-        if (parameterID == stageOrderParameterIDs[i])
-        {
-            if (stageOrderParameterSyncInProgress.test_and_set (std::memory_order_acquire)) return;
-            auto order = getTransferCurveStageOrder();
-            const auto selected = static_cast<TransferCurveStage> (juce::jlimit (0, 5, juce::roundToInt (newValue * 5.0f)));
-            if (order[i] != selected)
-            {
-                size_t other = 0;
-                while (other < order.size() && order[other] != selected) ++other;
-                if (other < order.size())
-                {
-                    std::swap (order[i], order[other]);
-                    stageOrderPacked.store (encodeTransferCurveStageOrder (order), std::memory_order_release);
-                    for (size_t position = 0; position < order.size(); ++position)
-                        stageOrderParameters[position]->setValueNotifyingHost (stageOrderParameters[position]->convertTo0to1 (stageOrderValue (order[position])));
-                }
-            }
-            stageOrderParameterSyncInProgress.clear (std::memory_order_release);
-            return;
-        }
+    if (parameterID == "stageOrder")
+    {
+        juce::ignoreUnused (newValue);
+        const auto index = decodeNormalizedTransferCurveStageOrder (stageOrderParameter->getValue());
+        const auto packed = encodeTransferCurveStageOrder (unrankTransferCurveStageOrder (index));
+        if (stageOrderPacked.load (std::memory_order_relaxed) != packed)
+            stageOrderPacked.store (packed, std::memory_order_release);
+        return;
+    }
     juce::ignoreUnused (newValue);
     if (restoringState.load (std::memory_order_acquire))
         return;
@@ -1041,6 +1027,60 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         const auto hasSixStageOrder = parseTransferCurveStageOrder (orderText, restoredOrder);
         const auto isLegacyOrder = ! hasSixStageOrder
             && parseLegacyTransferCurveStageOrder (orderText, restoredOrder);
+        auto hasRestoredOrder = hasSixStageOrder || isLegacyOrder;
+
+        const auto findParameterValue = [&restoredState] (const juce::String& parameterID,
+                                                            float& value)
+        {
+            for (auto childIndex = 0; childIndex < restoredState.getNumChildren(); ++childIndex)
+            {
+                const auto child = restoredState.getChild (childIndex);
+                if (child.getProperty ("id").toString() == parameterID)
+                {
+                    value = static_cast<float> (child.getProperty ("value"));
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // Older APVTS-only states may not contain the custom sequence property.
+        // Prefer the current indexed parameter, then reconstruct from the former
+        // six normalized position parameters if present.
+        if (! hasRestoredOrder)
+        {
+            auto parameterValue = 0.0f;
+            if (findParameterValue ("stageOrder", parameterValue))
+            {
+                restoredOrder = unrankTransferCurveStageOrder (
+                    juce::roundToInt (parameterValue));
+                hasRestoredOrder = true;
+            }
+            else
+            {
+                constexpr std::array<const char*, 6> oldOrderParameterIDs {
+                    "stageOrder1", "stageOrder2", "stageOrder3",
+                    "stageOrder4", "stageOrder5", "stageOrder6" };
+                auto oldOrder = TransferCurveStageOrder {};
+                auto hasAllOldValues = true;
+                for (size_t i = 0; i < oldOrder.size(); ++i)
+                {
+                    if (! findParameterValue (oldOrderParameterIDs[i], parameterValue))
+                    {
+                        hasAllOldValues = false;
+                        break;
+                    }
+                    const auto stageIndex = juce::jlimit (0, 5,
+                        juce::roundToInt (parameterValue * 5.0f));
+                    oldOrder[i] = static_cast<TransferCurveStage> (stageIndex);
+                }
+                if (hasAllOldValues && isValidTransferCurveStageOrder (oldOrder))
+                {
+                    restoredOrder = oldOrder;
+                    hasRestoredOrder = true;
+                }
+            }
+        }
         std::array<bool, 6> restoredActiveStages { true, true, true, true, true, true };
         for (size_t i = 0; i < restoredActiveStages.size(); ++i)
             restoredActiveStages[i] = static_cast<bool> (restoredState.getProperty (
@@ -1069,7 +1109,8 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
                         parameter->convertTo0to1 (defaultValue.second));
             }
         }
-        setTransferCurveStageOrder (restoredOrder);
+        if (hasRestoredOrder)
+            setTransferCurveStageOrder (restoredOrder);
         for (size_t i = 0; i < restoredActiveStages.size(); ++i)
             setActiveStage (i, restoredActiveStages[i]);
         linearRandomMode.store (restoreRandomMode, std::memory_order_release);
