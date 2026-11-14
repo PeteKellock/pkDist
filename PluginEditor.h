@@ -182,6 +182,7 @@ private:
     void updateReversalControlState();
     void commitStageSequence();
     void randomizeStageSequence();
+    void showPresetDialog (bool saving);
 
     PkDistAudioProcessor& pluginProcessor;
     PkDistLookAndFeel lookAndFeel;
@@ -216,6 +217,7 @@ private:
     juce::Label buildTimestampLabel;
     juce::TextButton saveButton { "Save" };
     juce::TextButton loadButton { "Load" };
+    std::unique_ptr<juce::FileChooser> presetFileChooser;
     std::array<juce::TextButton, 6> sectionRandomizeButtons {
         juce::TextButton { "Rand" }, juce::TextButton { "Rand" },
         juce::TextButton { "Rand" }, juce::TextButton { "Rand" },

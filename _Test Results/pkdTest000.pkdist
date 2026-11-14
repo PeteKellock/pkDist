@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pkdistPreset formatVersion="1">
+  <parameters>
+    <PARAM id="a2" value="0.75999999046325684"/>
+    <PARAM id="a3" value="0.61999994516372681"/>
+    <PARAM id="a4" value="0.80999994277954102"/>
+    <PARAM id="a5" value="0.0099999774247407913"/>
+    <PARAM id="amount" value="1"/>
+    <PARAM id="clipAmount" value="0.72999995946884155"/>
+    <PARAM id="depth" value="0.61000001430511475"/>
+    <PARAM id="frequency" value="12.341148376464844"/>
+    <PARAM id="normalize" value="1"/>
+    <PARAM id="phase" value="16"/>
+    <PARAM id="removeDc" value="1"/>
+    <PARAM id="threshold" value="0.82999998331069946"/>
+    <PARAM id="a1" value="0.8399999737739563"/>
+    <PARAM id="rmsNormalize" value="0"/>
+    <PARAM id="a6" value="0.61999994516372681"/>
+    <PARAM id="a7" value="0.61999994516372681"/>
+    <PARAM id="a8" value="-0.95999997854232788"/>
+    <PARAM id="oversampling4x" value="1"/>
+    <PARAM id="expLogMix" value="0.96999996900558472"/>
+    <PARAM id="lowerHalfReversal" value="0.75"/>
+    <PARAM id="singleCurve" value="-14.649999618530273"/>
+    <PARAM id="splitCurve" value="-2.8499996662139893"/>
+    <PARAM id="upperHalfReversal" value="0.26999998092651367"/>
+    <PARAM id="linearDeviation" value="0.88200008869171143"/>
+    <PARAM id="linearMaxDeviation" value="0.96700006723403931"/>
+    <PARAM id="linearPosition" value="0.35500001907348633"/>
+    <PARAM id="linearSegments" value="6"/>
+    <PARAM id="normalizeEveryStage" value="1"/>
+    <PARAM id="normalizeTC" value="1"/>
+    <PARAM id="compansionAttackMs" value="1"/>
+    <PARAM id="compansionReleaseMs" value="1"/>
+    <PARAM id="levelIndependence" value="0.71273702383041382"/>
+    <PARAM id="filterCutoffHz" value="10749.3798828125"/>
+    <PARAM id="filterSlope" value="6"/>
+    <PARAM id="sinusoidFreqMod" value="0.43999999761581421"/>
+    <PARAM id="sinusoidDepthScaling" value="-0.60000002384185791"/>
+    <PARAM id="sinusoidFreqScaling" value="-0.050000019371509552"/>
+    <PARAM id="activeClipping" value="1"/>
+    <PARAM id="activeExponentialLog" value="1"/>
+    <PARAM id="activeFilter" value="0"/>
+    <PARAM id="activeLinear" value="1"/>
+    <PARAM id="activePolynomial" value="1"/>
+    <PARAM id="activeSinusoid" value="1"/>
+    <PARAM id="pluginOn" value="1"/>
+    <PARAM id="stageOrder1" value="0"/>
+    <PARAM id="stageOrder2" value="0.20000000298023221"/>
+    <PARAM id="stageOrder3" value="0.40000000596046448"/>
+    <PARAM id="stageOrder4" value="0.60000002384185791"/>
+    <PARAM id="stageOrder5" value="0.80000001192092896"/>
+    <PARAM id="stageOrder6" value="1"/>
+    <PARAM id="stageOrder" value="422"/>
+  </parameters>
+  <linearDeviations mode="random">
+    <deviation index="0" value="-0.58061426877975464"/>
+    <deviation index="1" value="-0.087333738803863525"/>
+    <deviation index="2" value="0.82810389995574951"/>
+    <deviation index="3" value="0.16719257831573486"/>
+    <deviation index="4" value="-0.65405833721160889"/>
+    <deviation index="5" value="0.67570400238037109"/>
+    <deviation index="6" value="0.55471539497375488"/>
+  </linearDeviations>
+</pkdistPreset>

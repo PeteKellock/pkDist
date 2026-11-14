@@ -4,6 +4,10 @@
 #include <cmath>
 #include <chrono>
 #include <cstring>
+#include <charconv>
+#include <limits>
+#include <string>
+#include <vector>
 
 namespace
 {
@@ -53,26 +57,39 @@ bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveP
         && a.activeStages == b.activeStages;
 }
 
-std::array<float, 30> getCurveValues (const TransferCurveParameters& p)
+std::array<double, 30> getCurveValues (const TransferCurveParameters& p)
 {
-    std::array<float, 30> values { static_cast<float> (p.a1), static_cast<float> (p.a2),
-             static_cast<float> (p.a3),
-             static_cast<float> (p.a4), static_cast<float> (p.a5),
-             static_cast<float> (p.depth), static_cast<float> (p.frequency),
-             static_cast<float> (p.phaseDegrees), static_cast<float> (p.clippingAmount),
-             static_cast<float> (p.threshold), static_cast<float> (p.singleCurve),
-             static_cast<float> (p.splitCurve), static_cast<float> (p.upperHalfReversal),
-             static_cast<float> (p.lowerHalfReversal), static_cast<float> (p.expLogMix),
-             static_cast<float> (p.linearPosition), static_cast<float> (p.linearDeviation),
-             static_cast<float> (p.linearSegments), static_cast<float> (p.linearMaxDeviation),
+    std::array<double, 30> values { p.a1, p.a2, p.a3, p.a4, p.a5,
+             p.depth, p.frequency, p.phaseDegrees, p.clippingAmount,
+             p.threshold, p.singleCurve, p.splitCurve, p.upperHalfReversal,
+             p.lowerHalfReversal, p.expLogMix, p.linearPosition, p.linearDeviation,
+             static_cast<double> (p.linearSegments), p.linearMaxDeviation,
              0.0f, 0.0f };
-    values[26] = static_cast<float> (p.filterCutoffHz);
-    values[27] = static_cast<float> (p.filterSlopeDbPerOctave);
-    values[28] = static_cast<float> (p.sinusoidDepthScaling);
-    values[29] = static_cast<float> (p.sinusoidFrequencyScaling);
+    values[26] = p.filterCutoffHz;
+    values[27] = p.filterSlopeDbPerOctave;
+    values[28] = p.sinusoidDepthScaling;
+    values[29] = p.sinusoidFrequencyScaling;
     for (size_t i = 0; i < p.linearRandomFractions.size(); ++i)
-        values[19 + i] = static_cast<float> (p.linearRandomFractions[i]);
+        values[19 + i] = p.linearRandomFractions[i];
     return values;
+}
+
+std::string doubleToRoundTripText (double value)
+{
+    std::array<char, 64> buffer {};
+    const auto result = std::to_chars (buffer.data(), buffer.data() + buffer.size(), value,
+                                       std::chars_format::general,
+                                       std::numeric_limits<double>::max_digits10);
+    return result.ec == std::errc {} ? std::string (buffer.data(), result.ptr) : "0";
+}
+
+bool parseFiniteDouble (const juce::String& text, double& value)
+{
+    const auto utf8 = text.toStdString();
+    if (utf8.empty()) return false;
+    char* end = nullptr;
+    value = std::strtod (utf8.c_str(), &end);
+    return end == utf8.c_str() + utf8.size() && end != utf8.c_str() && std::isfinite (value);
 }
 
 uint64_t packDouble (double value) noexcept
@@ -153,7 +170,8 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     parameters.addParameterListener ("compansionAttackMs", this);
     parameters.addParameterListener ("compansionReleaseMs", this);
     for (auto& fraction : randomFractions)
-        fraction.store (2.0f * randomGenerator.nextFloat() - 1.0f, std::memory_order_relaxed);
+        fraction.store (packDouble (2.0 * static_cast<double> (randomGenerator.nextFloat()) - 1.0),
+                        std::memory_order_relaxed);
 
     auto initialSnapshot = prepareTransferCurve (getTransferCurveParameters());
     publishPreparedSnapshot (initialSnapshot);
@@ -394,7 +412,7 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
     p.linearDeviation = linearParameters[1]->load (std::memory_order_relaxed);
     p.linearSegments = juce::roundToInt (linearParameters[2]->load (std::memory_order_relaxed));
     p.linearMaxDeviation = linearParameters[3]->load (std::memory_order_relaxed);
-    std::array<float, 7> fractions {};
+    std::array<double, 7> fractions {};
     readRandomFractions (fractions);
     for (size_t i = 0; i < fractions.size(); ++i)
         p.linearRandomFractions[i] = fractions[i];
@@ -466,6 +484,14 @@ void PkDistAudioProcessor::setLinearCurveMode (LinearCurveMode mode) noexcept
 
 void PkDistAudioProcessor::setLinearRandomFractions (
     const std::array<float, 7>& fractions) noexcept
+{
+    std::array<double, 7> values {};
+    std::copy (fractions.begin(), fractions.end(), values.begin());
+    publishRandomFractions (values);
+}
+
+void PkDistAudioProcessor::setLinearRandomFractions (
+    const std::array<double, 7>& fractions) noexcept
 {
     publishRandomFractions (fractions);
 }
@@ -548,7 +574,7 @@ void PkDistAudioProcessor::enforceCompansionRelease (bool attackChanged)
     compansionParameterUpdateInProgress.clear (std::memory_order_release);
 }
 
-void PkDistAudioProcessor::publishRandomFractions (const std::array<float, 7>& fractions) noexcept
+void PkDistAudioProcessor::publishRandomFractions (const std::array<double, 7>& fractions) noexcept
 {
     auto sequence = randomFractionsSequence.load (std::memory_order_relaxed);
     for (;;)
@@ -564,11 +590,11 @@ void PkDistAudioProcessor::publishRandomFractions (const std::array<float, 7>& f
     }
 
     for (size_t i = 0; i < fractions.size(); ++i)
-        randomFractions[i].store (fractions[i], std::memory_order_relaxed);
+        randomFractions[i].store (packDouble (fractions[i]), std::memory_order_relaxed);
     randomFractionsSequence.store (sequence + 2, std::memory_order_release);
 }
 
-bool PkDistAudioProcessor::readRandomFractions (std::array<float, 7>& fractions) const noexcept
+bool PkDistAudioProcessor::readRandomFractions (std::array<double, 7>& fractions) const noexcept
 {
     for (int attempt = 0; attempt < 3; ++attempt)
     {
@@ -576,13 +602,13 @@ bool PkDistAudioProcessor::readRandomFractions (std::array<float, 7>& fractions)
         if ((before & 1u) != 0)
             continue;
         for (size_t i = 0; i < fractions.size(); ++i)
-            fractions[i] = randomFractions[i].load (std::memory_order_relaxed);
+            fractions[i] = unpackDouble (randomFractions[i].load (std::memory_order_relaxed));
         const auto after = randomFractionsSequence.load (std::memory_order_acquire);
         if (before == after)
             return true;
     }
 
-    fractions.fill (0.0f);
+    fractions.fill (0.0);
     return false;
 }
 
@@ -606,7 +632,7 @@ bool PkDistAudioProcessor::publishGeneratedRandomFractions (
         && randomRequestSequence.load (std::memory_order_acquire) == request;
     if (requestIsCurrent)
         for (size_t i = 0; i < fractions.size(); ++i)
-            randomFractions[i].store (fractions[i], std::memory_order_relaxed);
+            randomFractions[i].store (packDouble (fractions[i]), std::memory_order_relaxed);
 
     randomFractionsSequence.store (sequence + 2, std::memory_order_release);
     return requestIsCurrent;
@@ -640,14 +666,14 @@ void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurvePara
 
     const auto values = getCurveValues (p);
     for (size_t i = 0; i < values.size(); ++i)
-        normalizationMailbox[i].store (values[i], std::memory_order_seq_cst);
+        normalizationMailbox[i].store (packDouble (values[i]), std::memory_order_seq_cst);
     constexpr auto orderOffset = size_t { 30 };
     constexpr auto activeOffset = orderOffset + 6;
     for (size_t i = 0; i < p.stageOrder.size(); ++i)
-        normalizationMailbox[orderOffset + i].store (static_cast<float> (p.stageOrder[i]),
+        normalizationMailbox[orderOffset + i].store (packDouble (static_cast<double> (p.stageOrder[i])),
                                             std::memory_order_seq_cst);
     for (size_t i = 0; i < p.activeStages.size(); ++i)
-        normalizationMailbox[activeOffset + i].store (p.activeStages[i] ? 1.0f : 0.0f,
+        normalizationMailbox[activeOffset + i].store (packDouble (p.activeStages[i] ? 1.0 : 0.0),
                                             std::memory_order_seq_cst);
     normalizationMailboxRmsEnabled.store (p.rmsNormalize, std::memory_order_seq_cst);
     normalizationMailboxLinearRandomMode.store (
@@ -666,9 +692,9 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     if (before == 0 || (before & 1u) != 0)
         return false;
 
-    std::array<float, 42> values {};
+    std::array<double, 42> values {};
     for (size_t i = 0; i < values.size(); ++i)
-        values[i] = normalizationMailbox[i].load (std::memory_order_seq_cst);
+        values[i] = unpackDouble (normalizationMailbox[i].load (std::memory_order_seq_cst));
     const auto rmsEnabled = normalizationMailboxRmsEnabled.load (std::memory_order_seq_cst);
     const auto randomMode = normalizationMailboxLinearRandomMode.load (std::memory_order_seq_cst);
     const auto normalizeTC = normalizationMailboxTCEnabled.load (std::memory_order_seq_cst);
@@ -994,7 +1020,7 @@ void PkDistAudioProcessor::getStateInformation (juce::MemoryBlock& destination)
     auto state = parameters.copyState();
     const auto fractions = [&]
     {
-        std::array<float, 7> snapshot {};
+        std::array<double, 7> snapshot {};
         readRandomFractions (snapshot);
         return snapshot;
     }();
@@ -1009,7 +1035,7 @@ void PkDistAudioProcessor::getStateInformation (juce::MemoryBlock& destination)
     state.setProperty ("linearRandomMode", linearRandomMode.load (std::memory_order_acquire), nullptr);
     for (size_t i = 0; i < fractions.size(); ++i)
         state.setProperty ("linearRandomFraction" + juce::String (static_cast<int> (i)),
-                           fractions[i], nullptr);
+                           juce::String (doubleToRoundTripText (fractions[i])), nullptr);
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     copyXmlToBinary (*xml, destination);
 }
@@ -1087,10 +1113,14 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
                 "activeStage" + juce::String (static_cast<int> (i)), true));
         if (isLegacyOrder || ! hasSixStageOrder)
             restoredActiveStages[static_cast<size_t> (TransferCurveStage::filterLowPass)] = false;
-        std::array<float, 7> restoredFractions {};
+        std::array<double, 7> restoredFractions {};
         for (size_t i = 0; i < restoredFractions.size(); ++i)
-            restoredFractions[i] = static_cast<float> (restoredState.getProperty (
-                "linearRandomFraction" + juce::String (static_cast<int> (i)), 0.0));
+        {
+            const auto encoded = restoredState.getProperty (
+                "linearRandomFraction" + juce::String (static_cast<int> (i)), "0").toString();
+            if (! parseFiniteDouble (encoded, restoredFractions[i]))
+                restoredFractions[i] = 0.0;
+        }
 
         restoringState.store (true, std::memory_order_release);
         const auto request = randomRequestSequence.fetch_add (1, std::memory_order_acq_rel) + 1;
@@ -1118,6 +1148,192 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         restoringState.store (false, std::memory_order_release);
         enforceCompansionRelease (false);
     }
+}
+
+juce::String PkDistAudioProcessor::createPresetXmlText()
+{
+    juce::XmlElement root ("pkdistPreset");
+    root.setAttribute ("formatVersion", "1");
+    auto parametersElement = std::make_unique<juce::XmlElement> ("parameters");
+    for (auto* hostedParameter : getParameters())
+    {
+        auto* parameter = dynamic_cast<juce::AudioProcessorParameterWithID*> (hostedParameter);
+        if (parameter == nullptr || parameters.getParameter (parameter->paramID) == nullptr)
+            continue;
+        const auto hostName = hostedParameter->getName (128);
+        const auto* rawValue = parameters.getRawParameterValue (parameter->paramID);
+        if (rawValue == nullptr)
+            continue;
+        const auto value = static_cast<double> (rawValue->load (std::memory_order_relaxed));
+        auto* parameterElement = new juce::XmlElement ("PARAM");
+        parameterElement->setAttribute ("id", hostName);
+        parameterElement->setAttribute ("value", juce::String (doubleToRoundTripText (value)));
+        parametersElement->addChildElement (parameterElement);
+    }
+    root.addChildElement (parametersElement.release());
+
+    auto* deviationsElement = new juce::XmlElement ("linearDeviations");
+    deviationsElement->setAttribute ("mode",
+        linearRandomMode.load (std::memory_order_acquire) ? "random" : "twoSegment");
+    const auto curve = getTransferCurveParameters();
+    for (size_t i = 0; i < curve.linearRandomFractions.size(); ++i)
+    {
+        auto* deviation = new juce::XmlElement ("deviation");
+        deviation->setAttribute ("index", static_cast<int> (i));
+        deviation->setAttribute ("value",
+            juce::String (doubleToRoundTripText (curve.linearRandomFractions[i])));
+        deviationsElement->addChildElement (deviation);
+    }
+    root.addChildElement (deviationsElement);
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + root.toString() + "\n";
+}
+
+bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
+                                              juce::String& errorMessage)
+{
+    const auto fail = [&errorMessage] (const juce::String& message)
+    {
+        errorMessage = message;
+        return false;
+    };
+    auto xml = juce::XmlDocument::parse (xmlText);
+    if (xml == nullptr || ! xml->hasTagName ("pkdistPreset"))
+        return fail ("This is not a valid pkDist preset XML file.");
+    if (xml->getStringAttribute ("formatVersion") != "1")
+        return fail ("This pkDist preset uses an unsupported format version.");
+    const auto* parameterXml = xml->getChildByName ("parameters");
+    const auto* deviationsXml = xml->getChildByName ("linearDeviations");
+    if (parameterXml == nullptr || deviationsXml == nullptr || xml->getNumChildElements() != 2)
+        return fail ("The preset is missing its parameters or Linear deviations section.");
+
+    struct RegisteredParameter
+    {
+        juce::String hostName;
+        juce::String parameterID;
+        juce::RangedAudioParameter* parameter = nullptr;
+    };
+    std::vector<RegisteredParameter> registeredParameters;
+    for (auto* hostedParameter : getParameters())
+        if (auto* parameterWithID = dynamic_cast<juce::AudioProcessorParameterWithID*> (hostedParameter);
+            parameterWithID != nullptr)
+            if (auto* ranged = parameters.getParameter (parameterWithID->paramID); ranged != nullptr)
+                registeredParameters.push_back ({ hostedParameter->getName (128),
+                                                  parameterWithID->paramID, ranged });
+
+    auto stagedState = juce::ValueTree (parameters.state.getType());
+    for (const auto& registered : registeredParameters)
+    {
+        juce::ValueTree parameterNode ("PARAM");
+        parameterNode.setProperty ("id", registered.parameterID, nullptr);
+        parameterNode.setProperty ("value",
+            parameters.getRawParameterValue (registered.parameterID)->load(), nullptr);
+        stagedState.appendChild (parameterNode, nullptr);
+    }
+
+    std::vector<bool> seenParameters (registeredParameters.size(), false);
+    int stageOrderIndex = -1;
+    for (auto* item : parameterXml->getChildIterator())
+    {
+        if (! item->hasTagName ("PARAM"))
+            return fail ("The preset contains an unexpected element in parameters.");
+        const auto hostName = item->getStringAttribute ("id");
+        const auto registered = std::find_if (registeredParameters.begin(), registeredParameters.end(),
+            [&hostName] (const RegisteredParameter& candidate) { return candidate.hostName == hostName; });
+        if (registered == registeredParameters.end())
+            return fail ("The preset contains an unknown parameter name: " + hostName);
+        const auto parameterIndex = static_cast<size_t> (
+            std::distance (registeredParameters.begin(), registered));
+        if (seenParameters[parameterIndex])
+            return fail ("The preset contains a duplicate parameter name: " + hostName);
+        seenParameters[parameterIndex] = true;
+
+        double value = 0.0;
+        if (! item->hasAttribute ("value") || ! parseFiniteDouble (item->getStringAttribute ("value"), value))
+            return fail ("A parameter value is missing or is not a finite number: " + hostName);
+        auto* parameter = registered->parameter;
+        const auto range = parameter->getNormalisableRange();
+        if (value < range.start || value > range.end
+            || value < -static_cast<double> (std::numeric_limits<float>::max())
+            || value > static_cast<double> (std::numeric_limits<float>::max()))
+            return fail ("A parameter value is outside its supported range: " + hostName);
+        const auto native = static_cast<float> (value);
+        if (std::abs (range.snapToLegalValue (native) - native) > 1.0e-5f)
+            return fail ("A parameter value is not a legal value: " + hostName);
+        stagedState.getChild (static_cast<int> (parameterIndex)).setProperty ("value", native, nullptr);
+        if (registered->parameterID == "stageOrder")
+        {
+            if (std::floor (value) != value || value < 0.0 || value > 719.0)
+                return fail ("Stage Order must be an integer from 0 through 719.");
+            stageOrderIndex = static_cast<int> (value);
+        }
+    }
+    if (std::find (seenParameters.begin(), seenParameters.end(), false) != seenParameters.end()
+        || stageOrderIndex < 0)
+        return fail ("The preset is missing one or more pkDist parameters.");
+
+    const auto mode = deviationsXml->getStringAttribute ("mode");
+    if (mode != "random" && mode != "twoSegment")
+        return fail ("The Linear deviation mode is invalid or missing.");
+    if (deviationsXml->getNumChildElements() != 7)
+        return fail ("The preset must contain all seven Linear deviations.");
+    std::array<double, 7> fractions {};
+    std::array<bool, 7> seenDeviations {};
+    for (auto* item : deviationsXml->getChildIterator())
+    {
+        if (! item->hasTagName ("deviation"))
+            return fail ("The preset contains an unexpected Linear deviation element.");
+        const auto index = item->getIntAttribute ("index", -1);
+        double value = 0.0;
+        if (index < 0 || index >= static_cast<int> (fractions.size())
+            || seenDeviations[static_cast<size_t> (index)]
+            || ! item->hasAttribute ("value")
+            || ! parseFiniteDouble (item->getStringAttribute ("value"), value)
+            || value < -1.0 || value > 1.0)
+            return fail ("A Linear deviation is invalid, duplicated, or outside -1 to 1.");
+        seenDeviations[static_cast<size_t> (index)] = true;
+        fractions[static_cast<size_t> (index)] = value;
+    }
+    if (std::find (seenDeviations.begin(), seenDeviations.end(), false) != seenDeviations.end())
+        return fail ("The preset is missing one or more Linear deviations.");
+
+    const auto attack = static_cast<float> (stagedState.getChild (
+        [&stagedState]
+        {
+            for (int i = 0; i < stagedState.getNumChildren(); ++i)
+                if (stagedState.getChild (i).getProperty ("id").toString() == "compansionAttackMs") return i;
+            return -1;
+        }()).getProperty ("value"));
+    const auto release = static_cast<float> (stagedState.getChild (
+        [&stagedState]
+        {
+            for (int i = 0; i < stagedState.getNumChildren(); ++i)
+                if (stagedState.getChild (i).getProperty ("id").toString() == "compansionReleaseMs") return i;
+            return -1;
+        }()).getProperty ("value"));
+    if (release < attack)
+        return fail ("Release must be greater than or equal to Attack in a preset.");
+
+    stagedState.setProperty ("linearStateVersion", 1, nullptr);
+    stagedState.setProperty ("transferCurveStateVersion", 2, nullptr);
+    stagedState.setProperty ("transferCurveSequence",
+        juce::String (formatTransferCurveStageOrder (unrankTransferCurveStageOrder (stageOrderIndex))), nullptr);
+    constexpr std::array<const char*, 6> activeIDs { "activeLinear", "activeExponentialLog",
+        "activePolynomial", "activeSinusoid", "activeClipping", "activeFilter" };
+    for (size_t i = 0; i < activeIDs.size(); ++i)
+        for (int j = 0; j < stagedState.getNumChildren(); ++j)
+            if (stagedState.getChild (j).getProperty ("id").toString() == activeIDs[i])
+                stagedState.setProperty ("activeStage" + juce::String (static_cast<int> (i)),
+                    static_cast<float> (stagedState.getChild (j).getProperty ("value")) >= 0.5f, nullptr);
+    stagedState.setProperty ("linearRandomMode", mode == "random", nullptr);
+    for (size_t i = 0; i < fractions.size(); ++i)
+        stagedState.setProperty ("linearRandomFraction" + juce::String (static_cast<int> (i)),
+                                 juce::String (doubleToRoundTripText (fractions[i])), nullptr);
+    std::unique_ptr<juce::XmlElement> stateXml (stagedState.createXml());
+    juce::MemoryBlock stateData;
+    copyXmlToBinary (*stateXml, stateData);
+    setStateInformation (stateData.getData(), static_cast<int> (stateData.getSize()));
+    errorMessage.clear();
+    return true;
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

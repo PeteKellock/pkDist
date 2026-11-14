@@ -10,6 +10,41 @@
 
 namespace
 {
+juce::ApplicationProperties& getPresetApplicationProperties()
+{
+    static juce::ApplicationProperties properties;
+    static const auto initialized = [] (juce::ApplicationProperties& appProperties)
+    {
+        juce::PropertiesFile::Options options;
+        options.applicationName = "pkDist";
+        options.folderName = "pkDist";
+        options.filenameSuffix = "settings";
+        options.osxLibrarySubFolder = "Preferences";
+        options.storageFormat = juce::PropertiesFile::storeAsXML;
+        options.commonToAllUsers = false;
+        appProperties.setStorageParameters (options);
+        return true;
+    } (properties);
+    juce::ignoreUnused (initialized);
+    return properties;
+}
+
+juce::File getPresetDialogFolder()
+{
+    auto* settings = getPresetApplicationProperties().getUserSettings();
+    const auto remembered = juce::File (settings->getValue ("lastPresetFolder"));
+    if (remembered.isDirectory()) return remembered;
+    return juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+        .getChildFile ("Desktop");
+}
+
+void rememberPresetDialogFolder (const juce::File& folder)
+{
+    auto* settings = getPresetApplicationProperties().getUserSettings();
+    settings->setValue ("lastPresetFolder", folder.getFullPathName());
+    settings->saveIfNeeded();
+}
+
 constexpr float uiScale = 0.6f;
 constexpr int readoutTextInset = 2;
 int ui (int value) { return juce::roundToInt (static_cast<float> (value) * uiScale); }
@@ -837,6 +872,12 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     buildTimestampLabel.setJustificationType (juce::Justification::centredLeft);
     buildTimestampLabel.setFont (juce::Font (juce::FontOptions (uiFont (16.0f))));
     addAndMakeVisible (buildTimestampLabel);
+    saveButton.setButtonText ("Save Preset");
+    loadButton.setButtonText ("Load Preset");
+    saveButton.setName ("savePreset");
+    loadButton.setName ("loadPreset");
+    saveButton.onClick = [this] { showPresetDialog (true); };
+    loadButton.onClick = [this] { showPresetDialog (false); };
     addAndMakeVisible (saveButton);
     addAndMakeVisible (loadButton);
     dspLoadLabel.setText ("DSP Load: 0.0%", juce::dontSendNotification);
@@ -1046,6 +1087,70 @@ PkDistAudioProcessorEditor::~PkDistAudioProcessorEditor()
 {
     graphDisplay.onTimerTick = {};
     setLookAndFeel (nullptr);
+}
+
+void PkDistAudioProcessorEditor::showPresetDialog (bool saving)
+{
+    auto startFolder = getPresetDialogFolder();
+    if (! startFolder.isDirectory())
+        startFolder = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+            .getChildFile ("Desktop");
+    const auto initialFile = startFolder.getChildFile (saving ? "Untitled.pkdist" : "");
+    presetFileChooser = std::make_unique<juce::FileChooser> (
+        saving ? "Save pkDist Preset" : "Load pkDist Preset", initialFile, "*.pkdist");
+    juce::Component::SafePointer<PkDistAudioProcessorEditor> safeThis (this);
+    const auto flags = saving
+        ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+        : juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
+    presetFileChooser->launchAsync (flags, [safeThis, saving] (const juce::FileChooser& chooser)
+    {
+        if (safeThis == nullptr) return;
+        const auto selected = chooser.getResult();
+        if (selected.getFullPathName().isEmpty())
+        {
+            safeThis->presetFileChooser.reset();
+            return;
+        }
+        if (! selected.existsAsFile() && ! saving)
+        {
+            safeThis->presetFileChooser.reset();
+            return;
+        }
+        auto target = selected;
+        if (saving && target.getFileExtension() != ".pkdist")
+        {
+            if (target.getFileExtension().compareIgnoreCase (".pkdist") == 0)
+                target = target.getSiblingFile (target.getFileNameWithoutExtension() + ".pkdist");
+            else
+                target = juce::File (target.getFullPathName() + ".pkdist");
+        }
+
+        juce::String error;
+        auto succeeded = false;
+        if (saving)
+        {
+            const auto preset = safeThis->pluginProcessor.createPresetXmlText();
+            succeeded = target.replaceWithData (preset.toRawUTF8(),
+                                                 static_cast<size_t> (preset.getNumBytesAsUTF8()));
+            if (! succeeded)
+                error = "The preset could not be written to:\n" + target.getFullPathName();
+        }
+        else
+        {
+            const auto contents = target.loadFileAsString();
+            if (contents.isEmpty())
+                error = "The selected preset file is empty or could not be read.";
+            else
+                succeeded = safeThis->pluginProcessor.loadPresetXmlText (contents, error);
+        }
+
+        if (succeeded)
+            rememberPresetDialogFolder (target.getParentDirectory());
+        else
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                saving ? "Could not save preset" : "Could not load preset", error);
+        safeThis->presetFileChooser.reset();
+    });
 }
 
 void PkDistAudioProcessorEditor::updateAmountValue()
@@ -1415,19 +1520,16 @@ void PkDistAudioProcessorEditor::resized()
     const auto stageOrderGroupWidth = juce::jmax (sequenceControlsWidth, globalButtonsWidth);
     const auto optionsGroupWidth = secondColumnX + secondColumnWidth - optionsArea.getX();
     const auto compansionClusterWidth = ui (440);
-    const auto presetButtonWidth = ui (100);
-    const auto presetButtonHeight = sectionButtonHeight;
+    const auto presetLayoutWidth = ui (100);
+    const auto presetButtonWidth = ui (160);
     const auto panelRightInset = ui (50);
     const auto freeWidth = optionsArea.getWidth() - panelRightInset - optionsGroupWidth
-        - stageOrderGroupWidth - compansionClusterWidth - presetButtonWidth;
+        - stageOrderGroupWidth - compansionClusterWidth - presetLayoutWidth;
     const auto groupGap = freeWidth / 3;
     const auto optionsToStageGap = groupGap * 7 / 10;
     const auto stageToLevelGap = groupGap * 8 / 10;
-    const auto levelToPresetGap = freeWidth - optionsToStageGap - stageToLevelGap;
     const auto stageOrderX = optionsArea.getX() + optionsGroupWidth + optionsToStageGap;
     const auto compansionClusterX = stageOrderX + stageOrderGroupWidth + stageToLevelGap;
-    const auto presetButtonsX = compansionClusterX + compansionClusterWidth
-        + levelToPresetGap;
     const auto globalButtonsX = stageOrderX + (stageOrderGroupWidth - globalButtonsWidth) / 2;
     const auto originalLowerRowY = toggleY + sectionButtonHeight + ui (7) + ui (6);
     const auto globalButtonsY = toggleY;
@@ -1437,10 +1539,6 @@ void PkDistAudioProcessorEditor::resized()
     const auto compansionColumnGap = ui (6);
     compansionHeading.setBounds (compansionClusterX, optionsArea.getY() + ui (1),
                                  compansionClusterWidth, ui (20));
-    saveButton.setBounds (presetButtonsX, optionsArea.getY() + ui (1),
-                          presetButtonWidth, presetButtonHeight);
-    loadButton.setBounds (presetButtonsX, saveButton.getBottom() + ui (10),
-                          presetButtonWidth, presetButtonHeight);
     for (size_t i = 0; i < compansionSliders.size(); ++i)
     {
         auto row = juce::Rectangle<int> (
@@ -1452,6 +1550,17 @@ void PkDistAudioProcessorEditor::resized()
         row.removeFromRight (compansionColumnGap);
         compansionSliders[i].setBounds (row.reduced (0, ui (4)));
     }
+    const auto presetSpaceLeft = compansionValueLabels[0].getRight();
+    const auto presetSpaceRight = optionsPanelBounds.getRight() - ui (2);
+    const auto presetButtonsX = presetSpaceLeft
+        + (presetSpaceRight - presetSpaceLeft - presetButtonWidth) / 2;
+    const auto presetButtonHeight = sectionButtonHeight;
+    saveButton.setBounds (presetButtonsX,
+        compansionSliders[0].getBounds().getCentreY() - presetButtonHeight / 2,
+        presetButtonWidth, presetButtonHeight);
+    loadButton.setBounds (presetButtonsX,
+        compansionSliders[2].getBounds().getCentreY() - presetButtonHeight / 2,
+        presetButtonWidth, presetButtonHeight);
 
     resetButton.setBounds (globalButtonsX, globalButtonsY,
                            globalButtonWidth, globalButtonHeight);

@@ -48,6 +48,8 @@ public:
 
     void getStateInformation (juce::MemoryBlock& destination) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
+    juce::String createPresetXmlText();
+    bool loadPresetXmlText (const juce::String& xmlText, juce::String& errorMessage);
 
     TransferCurveParameters getTransferCurveParameters() const;
     TransferCurveStageOrder getTransferCurveStageOrder() const noexcept;
@@ -57,6 +59,7 @@ public:
     PreparedTransferCurve getPreparedTransferCurve() const noexcept;
     void setLinearCurveMode (LinearCurveMode mode) noexcept;
     void setLinearRandomFractions (const std::array<float, 7>& fractions) noexcept;
+    void setLinearRandomFractions (const std::array<double, 7>& fractions) noexcept;
     void resetLinearRandomFractions() noexcept;
     void beginRandomizationUpdate() noexcept;
     void endRandomizationUpdate() noexcept;
@@ -81,10 +84,10 @@ private:
     bool readNormalizationSnapshot (TransferCurveParameters& snapshot, uint64_t& sequence) const;
     void publishPreparedSnapshot (const PreparedTransferCurve& snapshot) noexcept;
     bool readPreparedSnapshot (PreparedTransferCurve& snapshot) const noexcept;
-    void publishRandomFractions (const std::array<float, 7>& fractions) noexcept;
+    void publishRandomFractions (const std::array<double, 7>& fractions) noexcept;
     bool publishGeneratedRandomFractions (const std::array<float, 7>& fractions,
                                           uint64_t requestSequence) noexcept;
-    bool readRandomFractions (std::array<float, 7>& fractions) const noexcept;
+    bool readRandomFractions (std::array<double, 7>& fractions) const noexcept;
 
     std::atomic<float>* amountParameter = nullptr;
     class InvertedBypassParameter;
@@ -103,7 +106,7 @@ private:
     std::atomic<float>* compansionAttackParameter = nullptr;
     std::atomic<float>* compansionReleaseParameter = nullptr;
 
-    std::array<std::atomic<float>, 42> normalizationMailbox {};
+    std::array<std::atomic<uint64_t>, 42> normalizationMailbox {};
     std::atomic<bool> normalizationMailboxRmsEnabled { false };
     std::atomic<bool> normalizationMailboxLinearRandomMode { false };
     std::atomic<bool> normalizationMailboxTCEnabled { false };
@@ -125,7 +128,7 @@ private:
     std::atomic<uint64_t> randomRequestSequence { 0 };
     std::atomic<uint64_t> randomRequestHandledSequence { 0 };
     std::atomic<uint64_t> randomFractionsSequence { 0 };
-    std::array<std::atomic<float>, 7> randomFractions {};
+    std::array<std::atomic<uint64_t>, 7> randomFractions {};
     juce::Random randomGenerator;
 
     PkDistDspKernel dspKernel;
