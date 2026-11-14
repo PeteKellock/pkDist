@@ -1,5 +1,12 @@
 #pragma once
 
+// ======================================================================================================
+// PkDistDspKernel.h defines the sample-processing engine called by
+// PkDistAudioProcessor::processBlock(). The processor supplies current
+// parameters; this class owns smoothing, filters, oversampling, transitions, and
+// channel/sample-rate-dependent state.
+// ======================================================================================================
+
 #include "TransferCurve.h"
 #include "Compansion.h"
 
@@ -8,6 +15,10 @@
 
 #include <array>
 
+// ======================================================================================================
+// PkDistDspTargets is one block's control snapshot from the processor. Curve
+// fields use native DSP units; Amount/DC are 0..1, and compansion times are ms.
+// ======================================================================================================
 struct PkDistDspTargets
 {
     TransferCurveParameters curve;
@@ -19,6 +30,11 @@ struct PkDistDspTargets
     bool oversamplingEnabled = false;
 };
 
+// ======================================================================================================
+// PkDistDspKernel prepares resources outside audio and processes each host block
+// without allocation or locks. Private filter/smoothing state persists across
+// blocks so transitions remain continuous.
+// ======================================================================================================
 class PkDistDspKernel final
 {
 public:
@@ -35,6 +51,10 @@ public:
     }
 
 private:
+    // ======================================================================================================
+    // FilterBank stores up to four second-order sections per channel. configure()
+    // designs them for the requested cutoff, slope, and processing sample rate.
+    // ======================================================================================================
     struct BiquadCoefficients
     {
         float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
@@ -108,8 +128,11 @@ private:
     bool transitionWetAlignmentActive = false;
 };
 
-// Deterministic off-thread reference render used by static RMS compensation.
-// The reference itself runs with unity compensation to avoid recursive gain.
+// ======================================================================================================
+// calculateCompleteWetRmsGain() renders a deterministic reference off the audio
+// thread. It returns the gain applied to live wet output; the reference uses
+// unity compensation so normalization does not recursively measure itself.
+// ======================================================================================================
 double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
                                     const CompansionParameters& compansion,
                                     double sampleRate, bool oversamplingEnabled,

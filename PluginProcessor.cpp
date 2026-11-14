@@ -9,105 +9,148 @@
 #include <string>
 #include <vector>
 
+// ======================================================================================================
+// PluginProcessor.cpp orientation: JUCE's host creates PkDistAudioProcessor,
+// calls prepareToPlay() when the audio format is ready, and calls processBlock()
+// for each block. The editor is a separate view of this same processor; APVTS
+// parameters are shared with the host and its attached GUI controls.
+//
+// For controls with dependent rules, parameterChanged() handles the extra state;
+// run() polls APVTS values, prepares a curve snapshot, and processBlock() passes
+// it to PkDistDspKernel. Host sessions use get/setStateInformation();
+// .pkdist files use createPresetXmlText()/loadPresetXmlText(). Curve preparation
+// and RMS reference rendering stay off the real-time audio thread; processBlock()
+// consumes atomic values and published snapshots without blocking or file I/O.
+// ======================================================================================================
+
 namespace
 {
-constexpr std::array<const char*, 19> curveParameterIDs
-    { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount",
-      "threshold", "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal",
-      "expLogMix", "filterCutoffHz", "filterSlope", "sinusoidDepthScaling",
-      "sinusoidFreqScaling" };
-constexpr std::array<const char*, 4> linearParameterIDs
-    { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
-constexpr std::array<const char*, 6> activeStageParameterIDs
-    { "activeLinear", "activeExponentialLog", "activePolynomial", "activeSinusoid", "activeClipping", "activeFilter" };
-constexpr size_t preparedMailboxSize = 63;
+    // ======================================================================================================
+    // These ID arrays map APVTS values into the fields consumed by
+    // getTransferCurveParameters(); their order matches the snapshot readers.
+    // ======================================================================================================
+    constexpr std::array<const char*, 19> curveParameterIDs
+        { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase", "clipAmount",
+          "threshold", "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal",
+          "expLogMix", "filterCutoffHz", "filterSlope", "sinusoidDepthScaling",
+          "sinusoidFreqScaling" };
+    constexpr std::array<const char*, 4> linearParameterIDs
+        { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
+    constexpr std::array<const char*, 6> activeStageParameterIDs
+        { "activeLinear", "activeExponentialLog", "activePolynomial", "activeSinusoid", "activeClipping", "activeFilter" };
+    constexpr size_t preparedMailboxSize = 63;
 
-bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
-{
-    const auto sameFloat = [] (double left, double right)
+    // ======================================================================================================
+    // sameCurveParameters() checks whether worker output still describes the
+    // current request. Exact floating-point bit comparisons invalidate stale work.
+    // ======================================================================================================
+    bool sameCurveParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
     {
-        return std::memcmp (&left, &right, sizeof (double)) == 0;
-    };
+        const auto sameFloat = [] (double left, double right)
+        {
+            return std::memcmp (&left, &right, sizeof (double)) == 0;
+        };
 
-    return sameFloat (a.a1, b.a1) && sameFloat (a.a2, b.a2) && sameFloat (a.a3, b.a3)
-        && sameFloat (a.a4, b.a4) && sameFloat (a.a5, b.a5)
-        && sameFloat (a.depth, b.depth) && sameFloat (a.frequency, b.frequency)
-        && sameFloat (a.phaseDegrees, b.phaseDegrees)
-        && sameFloat (a.sinusoidDepthScaling, b.sinusoidDepthScaling)
-        && sameFloat (a.sinusoidFrequencyScaling, b.sinusoidFrequencyScaling)
-        && sameFloat (a.clippingAmount, b.clippingAmount)
-        && sameFloat (a.threshold, b.threshold)
-        && sameFloat (a.singleCurve, b.singleCurve)
-        && sameFloat (a.splitCurve, b.splitCurve)
-        && sameFloat (a.upperHalfReversal, b.upperHalfReversal)
-        && sameFloat (a.lowerHalfReversal, b.lowerHalfReversal)
-        && sameFloat (a.expLogMix, b.expLogMix)
-        && sameFloat (a.filterCutoffHz, b.filterCutoffHz)
-        && a.filterSlopeDbPerOctave == b.filterSlopeDbPerOctave
-        && a.linearMode == b.linearMode
-        && sameFloat (a.linearPosition, b.linearPosition)
-        && sameFloat (a.linearDeviation, b.linearDeviation)
-        && a.linearSegments == b.linearSegments
-        && sameFloat (a.linearMaxDeviation, b.linearMaxDeviation)
-        && a.linearRandomFractions == b.linearRandomFractions
-        && a.rmsNormalize == b.rmsNormalize
-        && a.normalizeTC == b.normalizeTC
-        && a.normalizeEveryStage == b.normalizeEveryStage
-        && a.stageOrder == b.stageOrder
-        && a.activeStages == b.activeStages;
-}
+        return sameFloat (a.a1, b.a1) && sameFloat (a.a2, b.a2) && sameFloat (a.a3, b.a3)
+            && sameFloat (a.a4, b.a4) && sameFloat (a.a5, b.a5)
+            && sameFloat (a.depth, b.depth) && sameFloat (a.frequency, b.frequency)
+            && sameFloat (a.phaseDegrees, b.phaseDegrees)
+            && sameFloat (a.sinusoidDepthScaling, b.sinusoidDepthScaling)
+            && sameFloat (a.sinusoidFrequencyScaling, b.sinusoidFrequencyScaling)
+            && sameFloat (a.clippingAmount, b.clippingAmount)
+            && sameFloat (a.threshold, b.threshold)
+            && sameFloat (a.singleCurve, b.singleCurve)
+            && sameFloat (a.splitCurve, b.splitCurve)
+            && sameFloat (a.upperHalfReversal, b.upperHalfReversal)
+            && sameFloat (a.lowerHalfReversal, b.lowerHalfReversal)
+            && sameFloat (a.expLogMix, b.expLogMix)
+            && sameFloat (a.filterCutoffHz, b.filterCutoffHz)
+            && a.filterSlopeDbPerOctave == b.filterSlopeDbPerOctave
+            && a.linearMode == b.linearMode
+            && sameFloat (a.linearPosition, b.linearPosition)
+            && sameFloat (a.linearDeviation, b.linearDeviation)
+            && a.linearSegments == b.linearSegments
+            && sameFloat (a.linearMaxDeviation, b.linearMaxDeviation)
+            && a.linearRandomFractions == b.linearRandomFractions
+            && a.rmsNormalize == b.rmsNormalize
+            && a.normalizeTC == b.normalizeTC
+            && a.normalizeEveryStage == b.normalizeEveryStage
+            && a.stageOrder == b.stageOrder
+            && a.activeStages == b.activeStages;
+    }
 
-std::array<double, 30> getCurveValues (const TransferCurveParameters& p)
-{
-    std::array<double, 30> values { p.a1, p.a2, p.a3, p.a4, p.a5,
-             p.depth, p.frequency, p.phaseDegrees, p.clippingAmount,
-             p.threshold, p.singleCurve, p.splitCurve, p.upperHalfReversal,
-             p.lowerHalfReversal, p.expLogMix, p.linearPosition, p.linearDeviation,
-             static_cast<double> (p.linearSegments), p.linearMaxDeviation,
-             0.0f, 0.0f };
-    values[26] = p.filterCutoffHz;
-    values[27] = p.filterSlopeDbPerOctave;
-    values[28] = p.sinusoidDepthScaling;
-    values[29] = p.sinusoidFrequencyScaling;
-    for (size_t i = 0; i < p.linearRandomFractions.size(); ++i)
-        values[19 + i] = p.linearRandomFractions[i];
-    return values;
-}
+    // ======================================================================================================
+    // getCurveValues() flattens inputs into mailbox order. Slots 19-25 carry
+    // Linear's seven random deviations; the readers below use this exact layout.
+    // ======================================================================================================
+    std::array<double, 30> getCurveValues (const TransferCurveParameters& p)
+    {
+        std::array<double, 30> values { p.a1, p.a2, p.a3, p.a4, p.a5,
+                 p.depth, p.frequency, p.phaseDegrees, p.clippingAmount,
+                 p.threshold, p.singleCurve, p.splitCurve, p.upperHalfReversal,
+                 p.lowerHalfReversal, p.expLogMix, p.linearPosition, p.linearDeviation,
+                 static_cast<double> (p.linearSegments), p.linearMaxDeviation,
+                 0.0f, 0.0f };
+        values[26] = p.filterCutoffHz;
+        values[27] = p.filterSlopeDbPerOctave;
+        values[28] = p.sinusoidDepthScaling;
+        values[29] = p.sinusoidFrequencyScaling;
+        for (size_t i = 0; i < p.linearRandomFractions.size(); ++i)
+            values[19 + i] = p.linearRandomFractions[i];
+        return values;
+    }
 
-std::string doubleToRoundTripText (double value)
-{
-    std::array<char, 64> buffer {};
-    const auto result = std::to_chars (buffer.data(), buffer.data() + buffer.size(), value,
-                                       std::chars_format::general,
-                                       std::numeric_limits<double>::max_digits10);
-    return result.ec == std::errc {} ? std::string (buffer.data(), result.ptr) : "0";
-}
+    // ======================================================================================================
+    // doubleToRoundTripText() preserves exact double values in preset XML, which
+    // matters for restoring Linear's random deviations without numeric drift.
+    // ======================================================================================================
+    std::string doubleToRoundTripText (double value)
+    {
+        std::array<char, 64> buffer {};
+        const auto result = std::to_chars (buffer.data(), buffer.data() + buffer.size(), value,
+                                           std::chars_format::general,
+                                           std::numeric_limits<double>::max_digits10);
+        return result.ec == std::errc {} ? std::string (buffer.data(), result.ptr) : "0";
+    }
 
-bool parseFiniteDouble (const juce::String& text, double& value)
-{
-    const auto utf8 = text.toStdString();
-    if (utf8.empty()) return false;
-    char* end = nullptr;
-    value = std::strtod (utf8.c_str(), &end);
-    return end == utf8.c_str() + utf8.size() && end != utf8.c_str() && std::isfinite (value);
-}
+    // ======================================================================================================
+    // parseFiniteDouble() validates preset number text before it is staged for
+    // application; a valid prefix or infinity is not an acceptable full value.
+    // ======================================================================================================
+    bool parseFiniteDouble (const juce::String& text, double& value)
+    {
+        const auto utf8 = text.toStdString();
+        if (utf8.empty()) return false;
+        char* end = nullptr;
+        value = std::strtod (utf8.c_str(), &end);
+        return end == utf8.c_str() + utf8.size() && end != utf8.c_str() && std::isfinite (value);
+    }
 
-uint64_t packDouble (double value) noexcept
-{
-    uint64_t bits = 0;
-    std::memcpy (&bits, &value, sizeof (bits));
-    return bits;
-}
+    // ======================================================================================================
+    // packDouble()/unpackDouble() move double bits through lock-free integer
+    // atomics, preserving values without type-punning or taking a mutex.
+    // ======================================================================================================
+    uint64_t packDouble (double value) noexcept
+    {
+        uint64_t bits = 0;
+        std::memcpy (&bits, &value, sizeof (bits));
+        return bits;
+    }
 
-double unpackDouble (uint64_t bits) noexcept
-{
-    double value = 0.0;
-    std::memcpy (&value, &bits, sizeof (value));
-    return value;
-}
+    double unpackDouble (uint64_t bits) noexcept
+    {
+        double value = 0.0;
+        std::memcpy (&value, &bits, sizeof (value));
+        return value;
+    }
 
-}
+} // namespace
 
+// ======================================================================================================
+// InvertedBypassParameter adapts JUCE's conventional host Bypass polarity to
+// pkDist's shared Plugin On APVTS parameter: host bypass=1 means Plugin On=0.
+// The host may automate this parameter independently of the visible editor.
+// ======================================================================================================
 class PkDistAudioProcessor::InvertedBypassParameter final : public juce::AudioProcessorParameterWithID
 {
 public:
@@ -132,6 +175,11 @@ private:
     PkDistAudioProcessor& processor;
 };
 
+// ======================================================================================================
+// Processor construction and teardown: build APVTS parameters, cache atomic
+// accessors, register dependent-state listeners, and start/stop the background
+// worker. JUCE calls these as it loads and removes a plug-in instance.
+// ======================================================================================================
 PkDistAudioProcessor::PkDistAudioProcessor()
     : AudioProcessor (BusesProperties()
                         .withInput  ("Input", juce::AudioChannelSet::stereo(), true)
@@ -139,6 +187,9 @@ PkDistAudioProcessor::PkDistAudioProcessor()
       juce::Thread ("pkDist RMS normalization"),
       parameters (*this, nullptr, "PARAMETERS", createParameterLayout())
 {
+    // --- Cache frequently read parameters and construct cross-thread bridges. ---
+    // APVTS creates host parameters and owns their serializable ValueTree. Cache
+    // its atomic values so the audio callback can read controls without a tree lookup.
     amountParameter = parameters.getRawParameterValue ("amount");
     pluginOnParameter = parameters.getRawParameterValue ("pluginOn");
     invertedBypassParameter = std::make_unique<InvertedBypassParameter> (*this);
@@ -153,6 +204,9 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     stageOrderParameter = dynamic_cast<juce::RangedAudioParameter*> (
         parameters.getParameter ("stageOrder"));
 
+    // --- Build pointer tables using the same order as snapshot serialization. ---
+    // Cache curve parameter atomics in the order expected by
+    // getTransferCurveParameters(). The worker polls these values as a group.
     for (size_t i = 0; i < curveParameterIDs.size(); ++i)
         curveParameters[i] = parameters.getRawParameterValue (curveParameterIDs[i]);
 
@@ -160,6 +214,10 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     {
         activeStageParameters[i] = parameters.getRawParameterValue (activeStageParameterIDs[i]);
     }
+    // --- Register callbacks only where one parameter affects another view. ---
+    // Register callbacks only for controls with dependent state. JUCE listeners
+    // are notifications, not another parameter store; APVTS remains authoritative
+    // while these callbacks update associated DSP-side bookkeeping.
     parameters.addParameterListener ("stageOrder", this);
     parameters.addParameterListener ("pluginOn", this);
     for (size_t i = 0; i < linearParameterIDs.size(); ++i)
@@ -169,6 +227,9 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     }
     parameters.addParameterListener ("compansionAttackMs", this);
     parameters.addParameterListener ("compansionReleaseMs", this);
+    // --- Initialize hidden Linear shape state before first publication. ---
+    // Start with a valid randomized shape. Each fraction is stored as double
+    // bits in an atomic word so preset round trips can preserve it exactly.
     for (auto& fraction : randomFractions)
         fraction.store (packDouble (2.0 * static_cast<double> (randomGenerator.nextFloat()) - 1.0),
                         std::memory_order_relaxed);
@@ -176,11 +237,15 @@ PkDistAudioProcessor::PkDistAudioProcessor()
     auto initialSnapshot = prepareTransferCurve (getTransferCurveParameters());
     publishPreparedSnapshot (initialSnapshot);
 
+    // The worker does not touch audio buffers. It prepares immutable snapshots
+    // that processBlock can consume without waiting.
     startThread();
 }
 
 PkDistAudioProcessor::~PkDistAudioProcessor()
 {
+    // Remove listener registrations before this listener object dies, then stop
+    // the worker so it cannot access processor state during teardown.
     for (const auto* parameterID : linearParameterIDs)
         parameters.removeParameterListener (parameterID, this);
     parameters.removeParameterListener ("stageOrder", this);
@@ -190,24 +255,44 @@ PkDistAudioProcessor::~PkDistAudioProcessor()
     stopThread (-1);
 }
 
+// ======================================================================================================
+// createParameterLayout() declares the host-visible parameter order, names,
+// native units, ranges, defaults, and normalized host mappings. Attachments in
+// PluginEditor bind controls to these same APVTS parameters by their stable IDs.
+// ======================================================================================================
 juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::createParameterLayout()
 {
+    // ParameterLayout is JUCE's construction-time registry. Its insertion order
+    // is the host-visible order, while each ParameterID remains stable identity.
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     const auto f = [&layout] (const char* id, const char* name, float lo, float hi, float step, float initial,
                                juce::NormalisableRange<float> range = {}, bool customRange = false)
     {
+        // Floats are stored in native units. The host uses a normalized value,
+        // which JUCE maps through this range in both directions.
         if (! customRange) range = { lo, hi, step };
         layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name, range, initial));
     };
     const auto b = [&layout] (const char* id, const char* name, bool initial)
+    // Boolean parameters travel as normalized values to the host; JUCE presents
+    // them as discrete switches to attachments and hosts.
     { layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, 1 }, name, initial)); };
+    // A NormalisableRange maps the host's 0..1 automation value to the native
+    // unit. Log ranges give finer control at low frequencies/times while the DSP
+    // still receives Hz or milliseconds.
     const auto logarithmic = [] (float lo, float hi)
     {
+        // The forward and inverse callbacks must be mathematical partners so
+        // automation round-trips to the same native Hz/ms value.
         return juce::NormalisableRange<float> (lo, hi,
             [] (float a, float z, float t) { return a * std::pow (z / a, t); },
             [] (float a, float z, float v) { return std::log (juce::jlimit (a, z, v) / a) / std::log (z / a); });
     };
+    // Keep these registrations in the published order: hosts enumerate this
+    // list directly, independently of GUI group placement or processing order.
     f ("amount", "Dry/Wet", 0, 1, 0, 0);
+    // Linear combines a fractional knee position, signed deviation, integer
+    // segment count, and nonnegative maximum deviation.
     f ("linearPosition", "Linear - Position", .001f, .999f, .001f, .5f);
     f ("linearDeviation", "Linear - Deviation", -1, 1, .001f, 0);
     f ("linearSegments", "Linear - # of Segments", 3, 8, 1, 3);
@@ -219,12 +304,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     f ("lowerHalfReversal", "E/L - Lower Half Reversal", 0, 1, .01f, 0);
     f ("expLogMix", "E/L - Exp/Log", 0, 1, .01f, 0);
     b ("activeExponentialLog", "E/L - Active", true);
+    // Polynomial weights are independent signed terms; a1 is the identity
+    // slope at its default of one.
     f ("a1", "Polynomial - 1st Order", -1, 1, .01f, 1);
     f ("a2", "Polynomial - 2nd Order", -1, 1, .01f, 0);
     f ("a3", "Polynomial - 3rd Order", -1, 1, .01f, 0);
     f ("a4", "Polynomial - 4th Order", -1, 1, .01f, 0);
     f ("a5", "Polynomial - 5th Order", -1, 1, .01f, 0);
     b ("activePolynomial", "Polynomial - Active", true);
+    // Frequency is cycles over the full -1..1 input span, but its host mapping
+    // is logarithmic. Phase stays in degrees at the APVTS/DSP boundary.
     f ("depth", "Sinusoid - Depth", 0, 1, 0, 0, juce::NormalisableRange<float> { 0, 1, 0, 0.5f }, true);
     f ("frequency", "Sinusoid - # of Cycles", .1f, 100, 0, .1f, logarithmic (.1f, 100), true);
     f ("phase", "Sinusoid - Phase", 0, 180, 1, 0);
@@ -242,6 +331,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     b ("normalizeEveryStage", "Normalize Multiple TC Stages", false);
     b ("rmsNormalize", "RMS Level Compensation", false);
     b ("removeDc", "Remove DC", false);
+    // Stage Order is stored as one integer permutation index (0..719). Formatting
+    // shows the six letters in hosts that support custom parameter text; hosts
+    // that send normalized numbers are converted by the parameter's range.
     auto stageOrderAttributes = juce::AudioParameterIntAttributes()
         .withStringFromValueFunction ([] (int index, int maximumLength)
         {
@@ -251,6 +343,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
         })
         .withValueFromStringFunction ([] (const juce::String& text)
         {
+            // Text-capable hosts can send a six-letter permutation; numeric
+            // hosts use the integer index represented by their normalized value.
             auto order = defaultTransferCurveStageOrder;
             if (parseTransferCurveStageOrder (text.toStdString(), order))
                 return rankTransferCurveStageOrder (order);
@@ -267,8 +361,15 @@ juce::AudioProcessorValueTreeState::ParameterLayout PkDistAudioProcessor::create
     return layout;
 }
 
+// ======================================================================================================
+// prepareToPlay() is a JUCE lifecycle callback. The host calls it before audio
+// starts and may call it again when sample rate or block size changes; configure
+// the DSP kernel and report any latency the host must compensate for.
+// ======================================================================================================
 void PkDistAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    // prepareToPlay is outside the per-block callback. Refresh sample-rate
+    // dependent resources and seed the kernel from one complete current target.
     hostSampleRate = sampleRate;
     rmsReferenceSampleRate.store (sampleRate, std::memory_order_release);
     PkDistDspTargets initialTargets;
@@ -281,16 +382,27 @@ void PkDistAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     initialTargets.dcMix = removeDcParameter->load();
     initialTargets.oversamplingEnabled = oversamplingParameter->load() >= 0.5f;
     dspKernel.prepare (sampleRate, samplesPerBlock, getTotalNumInputChannels(), initialTargets);
+    // Report the kernel's fixed latency so the host can align other tracks.
     setLatencySamples (dspKernel.getLatencySamples());
 
     smoothedDspLoadPercent = 0.0f;
     dspLoadPercent.store (0.0f, std::memory_order_relaxed);
 }
 
+// ======================================================================================================
+// releaseResources() is the matching JUCE lifecycle callback after playback
+// stops or the device configuration changes. The current kernel needs no extra
+// teardown, but the hook remains part of the processor lifecycle contract.
+// ======================================================================================================
 void PkDistAudioProcessor::releaseResources()
 {
 }
 
+// ======================================================================================================
+// Bus and bypass callbacks answer host integration questions: accept only
+// matching mono/stereo buses, and identify the adapter that exposes standard
+// host Bypass while sharing Plugin On state.
+// ======================================================================================================
 bool PkDistAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto outputChannels = layouts.getMainOutputChannelSet();
@@ -304,16 +416,30 @@ juce::AudioProcessorParameter* PkDistAudioProcessor::getBypassParameter() const
     return invertedBypassParameter.get();
 }
 
+// ======================================================================================================
+// processBlock() is the real-time host audio callback. JUCE supplies an
+// AudioBuffer (channels of samples) and a MIDI buffer; pkDist ignores MIDI. This
+// selects a prepared curve, passes Dry/Wet, compensation, DC, oversampling, and
+// compansion targets to PkDistDspKernel, and keeps blocking work out of audio.
+// See run() for curve preparation and RMS reference rendering.
+// ======================================================================================================
 void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                          juce::MidiBuffer& midiMessages)
 {
+    // Measure callback cost only for the editor's diagnostic readout; this
+    // value never changes audio processing decisions.
     const auto processingStart = std::chrono::steady_clock::now();
     juce::ignoreUnused (midiMessages);
     juce::ScopedNoDenormals noDenormals;
 
+    // Plugin Off means dry passthrough. Returning without changing the buffer
+    // also leaves the user's Dry/Wet setting intact for when processing resumes.
     if (pluginOnParameter->load (std::memory_order_relaxed) < 0.5f)
         return;
 
+    // A parameter edit may have reached the raw APVTS values before its matching
+    // prepared curve is ready. During that short interval, use the previous full
+    // curve snapshot instead of combining new controls with stale coefficients.
     const auto rawSnapshot = getTransferCurveParameters();
     const auto preparedSnapshot = getPreparedTransferCurve();
     const auto submittedSequence = lastSubmittedSequence.load (std::memory_order_acquire);
@@ -326,12 +452,17 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         && (! preparedMatchesRequest
             || ! sameCurveParameters (rawSnapshot, preparedSnapshot.parameters)));
 
+    // Keep the last whole curve during a batch. This prevents live audio from
+    // combining new float controls with random fractions from the prior curve.
     if (pendingRandomization && ! batchActive && preparedMatchesRequest
         && sameCurveParameters (rawSnapshot, preparedSnapshot.parameters))
         randomizationUpdatePending.store (false, std::memory_order_release);
     const auto& processingSnapshot = holdRandomizedCurve
         ? preparedSnapshot.parameters : rawSnapshot;
 
+    // RMS compensation is calculated off-thread against a deterministic
+    // reference. Use its gain only when the result belongs to this exact curve
+    // generation; otherwise retain the kernel's last safe gain target.
     auto normalizationTarget = 1.0f;
     if (processingSnapshot.rmsNormalize)
     {
@@ -343,6 +474,8 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             normalizationTarget = dspKernel.getNormalizationGainTarget();
     }
 
+    // Build the lightweight block target from current atomics and the selected
+    // curve snapshot. The kernel handles smoothing and the signal path itself.
     PkDistDspTargets targets;
     targets.curve = processingSnapshot;
     targets.preparedCurve = preparedSnapshot;
@@ -368,6 +501,8 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
          ++channel)
         buffer.clear (channel, 0, buffer.getNumSamples());
 
+    // DSP load is diagnostic UI data, not part of the sound path. Smooth the
+    // measured block cost over 250 ms so the displayed percentage is readable.
     const auto elapsedSeconds = std::chrono::duration<double> (
         std::chrono::steady_clock::now() - processingStart).count();
     if (numSamples > 0)
@@ -380,9 +515,16 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     }
 }
 
+// ======================================================================================================
+// getTransferCurveParameters() gathers APVTS values in native DSP units and
+// adds non-parameter state such as Linear mode, exact deviations, stage order,
+// and Active flags. The worker and audio callback use this shared snapshot shape.
+// ======================================================================================================
 TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
 {
     TransferCurveParameters p;
+    // These pointers cache APVTS-owned atomics in curveParameterIDs order; the
+    // copied struct is a local snapshot, not a lock on the parameter tree.
     p.a1 = curveParameters[0]->load (std::memory_order_relaxed);
     p.a2 = curveParameters[1]->load (std::memory_order_relaxed);
     p.a3 = curveParameters[2]->load (std::memory_order_relaxed);
@@ -401,6 +543,8 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
     p.filterCutoffHz = curveParameters[15]->load (std::memory_order_relaxed);
     p.filterSlopeDbPerOctave = juce::roundToInt (
         curveParameters[16]->load (std::memory_order_relaxed));
+    // Canonicalize tiny host-float residues so the default controls take the
+    // original sinusoid branch rather than the scaled formula.
     const auto depthScaling = curveParameters[17]->load (std::memory_order_relaxed);
     const auto frequencyScaling = curveParameters[18]->load (std::memory_order_relaxed);
     p.sinusoidDepthScaling = std::abs (depthScaling) < 1.0e-6f ? 0.0 : depthScaling;
@@ -412,6 +556,8 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
     p.linearDeviation = linearParameters[1]->load (std::memory_order_relaxed);
     p.linearSegments = juce::roundToInt (linearParameters[2]->load (std::memory_order_relaxed));
     p.linearMaxDeviation = linearParameters[3]->load (std::memory_order_relaxed);
+    // Random deviations are published separately as packed double atomics so
+    // a preset can restore their exact values without float conversion.
     std::array<double, 7> fractions {};
     readRandomFractions (fractions);
     for (size_t i = 0; i < fractions.size(); ++i)
@@ -424,6 +570,11 @@ TransferCurveParameters PkDistAudioProcessor::getTransferCurveParameters() const
     return p;
 }
 
+// ======================================================================================================
+// Stage Order accessors bridge the host's single permutation index and the
+// complete six-stage order used by the GUI and DSP. The setter rejects invalid
+// orders before publishing them as one packed update.
+// ======================================================================================================
 TransferCurveStageOrder PkDistAudioProcessor::getTransferCurveStageOrder() const noexcept
 {
     return decodeTransferCurveStageOrder (stageOrderPacked.load (std::memory_order_acquire));
@@ -431,21 +582,36 @@ TransferCurveStageOrder PkDistAudioProcessor::getTransferCurveStageOrder() const
 
 bool PkDistAudioProcessor::setTransferCurveStageOrder (const TransferCurveStageOrder& order) noexcept
 {
+    // Reject a malformed permutation before touching either representation;
+    // downstream indexing assumes each of the six stages appears exactly once.
     if (! isValidTransferCurveStageOrder (order)) return false;
+    // DSP readers need the full permutation atomically; the host parameter
+    // stores the same order as a single Lehmer rank from 0 through 719.
     const auto packed = encodeTransferCurveStageOrder (order);
+    // Release makes all six bytes visible together to acquire readers in the
+    // audio callback, avoiding a transient half-old/half-new order.
     if (stageOrderPacked.load (std::memory_order_relaxed) != packed)
         stageOrderPacked.store (packed, std::memory_order_release);
 
     const auto index = rankTransferCurveStageOrder (order);
+    // Keep the host-facing integer parameter canonical too. Calling it only
+    // when different prevents a notification loop during host/state updates.
     if (decodeNormalizedTransferCurveStageOrder (stageOrderParameter->getValue()) != index)
         stageOrderParameter->setValueNotifyingHost (
             static_cast<float> (encodeNormalizedTransferCurveStageOrder (index)));
     return true;
 }
 
+// ======================================================================================================
+// Active-stage accessors expose the same six APVTS booleans to editor controls,
+// host automation, and DSP. The setter uses JUCE notification so attachments
+// and the host are told about programmatic changes as well.
+// ======================================================================================================
 std::array<bool, 6> PkDistAudioProcessor::getActiveStages() const noexcept
 {
     auto active = std::array<bool, 6> {};
+    // APVTS stores boolean parameters as normalized floats; 0.5 is the stable
+    // threshold used throughout the processor when converting back to bool.
     for (size_t i = 0; i < active.size(); ++i)
         active[i] = activeStageParameters[i]->load (std::memory_order_relaxed) >= 0.5f;
     return active;
@@ -453,12 +619,18 @@ std::array<bool, 6> PkDistAudioProcessor::getActiveStages() const noexcept
 
 bool PkDistAudioProcessor::setActiveStage (size_t stageIndex, bool active) noexcept
 {
+    // Stage index follows the fixed L/E/P/S/C/F registration order.
     if (stageIndex >= activeStageParameters.size()) return false;
     auto* parameter = parameters.getParameter (activeStageParameterIDs[stageIndex]);
     parameter->setValueNotifyingHost (parameter->convertTo0to1 (active ? 1.0f : 0.0f));
     return true;
 }
 
+// ======================================================================================================
+// getPreparedTransferCurve() returns the latest worker-built curve and stage
+// coefficients. processBlock() reads this copy rather than preparing the curve
+// in the host's real-time callback.
+// ======================================================================================================
 PreparedTransferCurve PkDistAudioProcessor::getPreparedTransferCurve() const noexcept
 {
     PreparedTransferCurve snapshot;
@@ -466,17 +638,28 @@ PreparedTransferCurve PkDistAudioProcessor::getPreparedTransferCurve() const noe
     return snapshot;
 }
 
+// ======================================================================================================
+// Linear-mode controls and randomization batching. Manual Position/Deviation
+// edits select the two-segment curve; random-mode requests are generated by the
+// worker, while the seven double deviations can also be restored exactly.
+// ======================================================================================================
 void PkDistAudioProcessor::setLinearCurveMode (LinearCurveMode mode) noexcept
 {
     const auto random = mode == LinearCurveMode::random;
+    // This flag is separate from the four visible Linear parameters because
+    // the user's Random action selects a different curve family.
     linearRandomMode.store (random, std::memory_order_release);
     if (! random)
     {
+        // Advancing and marking the sequence handled invalidates any worker
+        // result that was already being generated for random mode.
         const auto request = randomRequestSequence.fetch_add (1, std::memory_order_acq_rel) + 1;
         randomRequestHandledSequence.store (request, std::memory_order_release);
     }
     else
     {
+        // Outside a GUI batch, request generation immediately. Inside one, the
+        // final parameter callback or end-of-batch path will request it once.
         if (! randomizationBatchActive.load (std::memory_order_acquire))
             randomRequestSequence.fetch_add (1, std::memory_order_acq_rel);
     }
@@ -498,12 +681,16 @@ void PkDistAudioProcessor::setLinearRandomFractions (
 
 void PkDistAudioProcessor::beginRandomizationUpdate() noexcept
 {
+    // Publish pending first, then activate the guard: a worker that observes
+    // either flag knows it must not prepare a partial randomized curve.
     randomizationUpdatePending.store (true, std::memory_order_release);
     randomizationBatchActive.store (true, std::memory_order_release);
 }
 
 void PkDistAudioProcessor::endRandomizationUpdate() noexcept
 {
+    // parameterChanged() records mode changes while this guard is set. run()
+    // sees the cleared guard and the accumulated final slider values afterward.
     randomizationBatchActive.store (false, std::memory_order_release);
 }
 
@@ -512,19 +699,34 @@ void PkDistAudioProcessor::resetLinearRandomFractions() noexcept
     publishRandomFractions ({});
 }
 
+// ======================================================================================================
+// parameterChanged() is APVTS's listener callback for controls with dependent
+// state. Host automation and attached GUI edits arrive here; update inexpensive
+// rules only, leaving curve preparation and audio rendering to other threads.
+// ======================================================================================================
 void PkDistAudioProcessor::parameterChanged (const juce::String& parameterID, float newValue)
 {
+    // A listener runs on the thread that changed the parameter. Keep this
+    // callback short: update related atomics/parameters, and leave curve work to run().
     if (parameterID == "compansionAttackMs" || parameterID == "compansionReleaseMs")
     {
+        // State restore intentionally bypasses cross-parameter correction until
+        // every saved value has been installed; normal edits enforce it now.
         if (! restoringState.load (std::memory_order_acquire))
             enforceCompansionRelease (parameterID == "compansionAttackMs");
         return;
     }
 
+    // Notify JUCE's standard Bypass adapter using inverse polarity, while
+    // Plugin On remains the one authoritative APVTS value.
     if (parameterID == "pluginOn")
     { if (invertedBypassParameter != nullptr) invertedBypassParameter->pluginOnChanged (newValue); return; }
+    // Stage Order's native integer is the canonical index. Mirror its decoded
+    // permutation into the packed DSP atomic as a single complete update.
     if (parameterID == "stageOrder")
     {
+        // Host values are normalized; decode through the registered parameter
+        // range, then publish one packed permutation to audio readers.
         juce::ignoreUnused (newValue);
         const auto index = decodeNormalizedTransferCurveStageOrder (stageOrderParameter->getValue());
         const auto packed = encodeTransferCurveStageOrder (unrankTransferCurveStageOrder (index));
@@ -536,36 +738,57 @@ void PkDistAudioProcessor::parameterChanged (const juce::String& parameterID, fl
     if (restoringState.load (std::memory_order_acquire))
         return;
 
+    // linearSegments/Max Deviation switch the curve into random mode. During a
+    // multi-control randomization pass, defer generation until the final values
+    // are available; manual Position/Deviation edits select two-segment mode.
     if (randomizationBatchActive.load (std::memory_order_acquire))
     {
+        // The GUI raises this guard around multi-parameter actions. Record the
+        // mode change now, but wait for endRandomizationUpdate() before requesting work.
         if (parameterID == "linearSegments" || parameterID == "linearMaxDeviation")
             linearRandomMode.store (true, std::memory_order_release);
+        // Do not launch worker preparation until the matching custom deviation
+        // values are part of the same GUI operation.
         return;
     }
 
     if (parameterID == "linearPosition" || parameterID == "linearDeviation")
     {
+        // Direct manipulation opts back into the explicit two-segment shape.
         setLinearCurveMode (LinearCurveMode::twoSegment);
         return;
     }
 
     if (parameterID == "linearSegments" || parameterID == "linearMaxDeviation")
     {
+        // These parameters define the generated random curve's geometry, so a
+        // fresh set of seven offsets is requested after the edit.
         linearRandomMode.store (true, std::memory_order_release);
         randomRequestSequence.fetch_add (1, std::memory_order_acq_rel);
     }
 }
 
+// ======================================================================================================
+// enforceCompansionRelease() keeps the level-independent envelope's Release
+// time at least as long as Attack. It may notify APVTS of a correction; the flag
+// prevents that notification from recursively applying the same rule.
+// ======================================================================================================
 void PkDistAudioProcessor::enforceCompansionRelease (bool attackChanged)
 {
+    // AtomicFlag is a small recursion/concurrency guard around a corrective
+    // parameter notification, not a lock held across audio processing.
     if (compansionParameterUpdateInProgress.test_and_set (std::memory_order_acquire))
         return;
 
     const auto attack = compansionAttackParameter->load (std::memory_order_relaxed);
     const auto release = compansionReleaseParameter->load (std::memory_order_relaxed);
     const auto correctedRelease = attackChanged ? attack : std::max (attack, release);
+    // If Attack moved upward, match it exactly; if Release moved, clamp only
+    // when it would otherwise become shorter than Attack.
     if (std::memcmp (&correctedRelease, &release, sizeof (float)) != 0)
     {
+        // JUCE parameters expect normalized input to setValueNotifyingHost;
+        // convert the corrected native millisecond value through its range.
         auto* releaseParameter = parameters.getParameter ("compansionReleaseMs");
         releaseParameter->setValueNotifyingHost (
             releaseParameter->convertTo0to1 (correctedRelease));
@@ -574,8 +797,15 @@ void PkDistAudioProcessor::enforceCompansionRelease (bool attackChanged)
     compansionParameterUpdateInProgress.clear (std::memory_order_release);
 }
 
+// ======================================================================================================
+// Random-fraction mailbox: publish/read all seven deviations as one versioned
+// snapshot. The worker may generate a replacement, but late results are dropped
+// when a newer request or mode change has arrived.
+// ======================================================================================================
 void PkDistAudioProcessor::publishRandomFractions (const std::array<double, 7>& fractions) noexcept
 {
+    // Claim the single-writer version counter by changing even -> odd. The loop
+    // is on GUI/worker paths; the audio reader below is explicitly bounded.
     auto sequence = randomFractionsSequence.load (std::memory_order_relaxed);
     for (;;)
     {
@@ -589,13 +819,19 @@ void PkDistAudioProcessor::publishRandomFractions (const std::array<double, 7>& 
             break;
     }
 
+    // Bit-pack each double into an integer atomic so all seven values retain
+    // exact preset precision without a mutex or torn floating-point read.
     for (size_t i = 0; i < fractions.size(); ++i)
         randomFractions[i].store (packDouble (fractions[i]), std::memory_order_relaxed);
+    // The release store publishes the complete array and returns the sequence
+    // to even so readers can accept a consistent snapshot.
     randomFractionsSequence.store (sequence + 2, std::memory_order_release);
 }
 
 bool PkDistAudioProcessor::readRandomFractions (std::array<double, 7>& fractions) const noexcept
 {
+    // Bounded seqlock-style read: odd means a writer is active; a changed
+    // sequence means the copy overlapped a write. The reader never waits.
     for (int attempt = 0; attempt < 3; ++attempt)
     {
         const auto before = randomFractionsSequence.load (std::memory_order_acquire);
@@ -608,6 +844,7 @@ bool PkDistAudioProcessor::readRandomFractions (std::array<double, 7>& fractions
             return true;
     }
 
+    // Prefer a safe straight-line fallback over spinning on a busy mailbox.
     fractions.fill (0.0);
     return false;
 }
@@ -615,6 +852,8 @@ bool PkDistAudioProcessor::readRandomFractions (std::array<double, 7>& fractions
 bool PkDistAudioProcessor::publishGeneratedRandomFractions (
     const std::array<float, 7>& fractions, uint64_t request) noexcept
 {
+    // Share the writer slot with manual/preset updates, then check that this
+    // generated set still belongs to the latest randomization request.
     auto sequence = randomFractionsSequence.load (std::memory_order_relaxed);
     for (;;)
     {
@@ -630,6 +869,8 @@ bool PkDistAudioProcessor::publishGeneratedRandomFractions (
 
     const auto requestIsCurrent = linearRandomMode.load (std::memory_order_acquire)
         && randomRequestSequence.load (std::memory_order_acquire) == request;
+    // Drop stale generated fractions when the user switched mode or requested
+    // a newer randomization while the worker was calculating this one.
     if (requestIsCurrent)
         for (size_t i = 0; i < fractions.size(); ++i)
             randomFractions[i].store (packDouble (fractions[i]), std::memory_order_relaxed);
@@ -638,6 +879,11 @@ bool PkDistAudioProcessor::publishGeneratedRandomFractions (
     return requestIsCurrent;
 }
 
+// ======================================================================================================
+// Normalization inputs and result access. run() renders a deterministic
+// complete-wet reference using these settings; processBlock() applies the gain
+// only when its generation matches the current curve request.
+// ======================================================================================================
 float PkDistAudioProcessor::getNormalizationGain() const noexcept
 {
     return computedNormalizationGain.load (std::memory_order_acquire);
@@ -647,6 +893,8 @@ PkDistAudioProcessor::RmsReferenceSettings
 PkDistAudioProcessor::getRmsReferenceSettings() const noexcept
 {
     RmsReferenceSettings settings;
+    // The reference render mirrors live controls that alter the wet signal,
+    // while reading each one as a lightweight atomic value.
     settings.compansion.levelIndependence = levelIndependenceParameter->load (
         std::memory_order_relaxed);
     settings.compansion.attackMilliseconds = compansionAttackParameter->load (
@@ -659,12 +907,21 @@ PkDistAudioProcessor::getRmsReferenceSettings() const noexcept
     return settings;
 }
 
+// ======================================================================================================
+// Normalization-input mailbox: run() stages a complete APVTS curve snapshot in
+// fixed slots before preparation. Its sequence lets the worker reject a partial
+// or changed-during-copy generation without taking a mutex.
+// ======================================================================================================
 void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurveParameters& p)
 {
+    // Mark the mailbox unstable before writing. The worker accepts a copy only
+    // when it sees the same even sequence before and after its read.
     const auto oddSequence = mailboxSequence.load (std::memory_order_seq_cst) + 1;
     mailboxSequence.store (oddSequence, std::memory_order_seq_cst);
 
     const auto values = getCurveValues (p);
+    // Slots 0..29 contain continuous curve/Linear values, including all seven
+    // exact random fractions; discrete order and Active flags follow at 30+.
     for (size_t i = 0; i < values.size(); ++i)
         normalizationMailbox[i].store (packDouble (values[i]), std::memory_order_seq_cst);
     constexpr auto orderOffset = size_t { 30 };
@@ -681,6 +938,8 @@ void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurvePara
     normalizationMailboxTCEnabled.store (p.normalizeTC, std::memory_order_seq_cst);
     normalizationMailboxEveryStageEnabled.store (p.normalizeEveryStage, std::memory_order_seq_cst);
     const auto evenSequence = oddSequence + 1;
+    // Tie the request generation to the fully written values before making the
+    // mailbox readable to the worker.
     lastSubmittedSequence.store (evenSequence, std::memory_order_release);
     mailboxSequence.store (evenSequence, std::memory_order_seq_cst);
 }
@@ -688,11 +947,14 @@ void PkDistAudioProcessor::publishNormalizationSnapshot (const TransferCurvePara
 bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p,
                                                        uint64_t& sequence) const
 {
+    // This worker-side consumer may skip a busy generation and retry next poll;
+    // it never needs to hold up the real-time callback.
     const auto before = mailboxSequence.load (std::memory_order_seq_cst);
     if (before == 0 || (before & 1u) != 0)
         return false;
 
     std::array<double, 42> values {};
+    // Copy raw slots first, then verify the version before decoding the struct.
     for (size_t i = 0; i < values.size(); ++i)
         values[i] = unpackDouble (normalizationMailbox[i].load (std::memory_order_seq_cst));
     const auto rmsEnabled = normalizationMailboxRmsEnabled.load (std::memory_order_seq_cst);
@@ -704,6 +966,8 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     if (before != after || (after & 1u) != 0)
         return false;
 
+    // Decode the fixed slot layout. These explicit assignments mirror the
+    // writer and make changes to the mailbox format reviewable.
     p.a1 = values[0];
     p.a2 = values[1];
     p.a3 = values[2];
@@ -746,6 +1010,11 @@ bool PkDistAudioProcessor::readNormalizationSnapshot (TransferCurveParameters& p
     return true;
 }
 
+// ======================================================================================================
+// Prepared-curve mailbox: the worker publishes the source parameters plus
+// derived stage scales, offsets, and normalization metadata; processBlock() reads
+// this fixed-layout snapshot without building coefficients on the audio thread.
+// ======================================================================================================
 void PkDistAudioProcessor::publishPreparedSnapshot (const PreparedTransferCurve& snapshot) noexcept
 {
     auto sequence = preparedMailboxSequence.load (std::memory_order_relaxed);
@@ -781,6 +1050,8 @@ void PkDistAudioProcessor::publishPreparedSnapshot (const PreparedTransferCurve&
 bool PkDistAudioProcessor::readPreparedSnapshot (PreparedTransferCurve& snapshot) const noexcept
 {
     std::array<uint64_t, preparedMailboxSize> values {};
+    // Audio/message readers try a few times and otherwise keep their previous
+    // safe snapshot; they do not wait for worker publication to finish.
     for (int attempt = 0; attempt < 8; ++attempt)
     {
         const auto before = preparedMailboxSequence.load (std::memory_order_acquire);
@@ -791,6 +1062,7 @@ bool PkDistAudioProcessor::readPreparedSnapshot (PreparedTransferCurve& snapshot
         if (before != preparedMailboxSequence.load (std::memory_order_acquire))
             continue;
 
+        // Only decode after confirming that no writer changed the mailbox.
         auto& p = snapshot.parameters;
         p.a1 = unpackDouble (values[0]);
         p.a2 = unpackDouble (values[1]);
@@ -845,8 +1117,16 @@ bool PkDistAudioProcessor::readPreparedSnapshot (PreparedTransferCurve& snapshot
     return false;
 }
 
+// ======================================================================================================
+// run() is JUCE's worker-thread entry point. It coalesces control changes,
+// generates Linear deviations, prepares transfer curves, and calculates RMS
+// compensation away from processBlock(); the audio callback keeps using its last
+// valid snapshot while this work is pending.
+// ======================================================================================================
 void PkDistAudioProcessor::run()
 {
+    // This method is called repeatedly by JUCE's TimeSliceThread. Its local
+    // history lets it avoid rebuilding a curve when all observed inputs match.
     auto lastCalculatedSequence = uint64_t { 0 };
     auto nextRandomGeneration = std::chrono::steady_clock::time_point::min();
     auto hasRequestedSnapshot = false;
@@ -863,6 +1143,8 @@ void PkDistAudioProcessor::run()
         {
             return std::memcmp (&left, &right, sizeof (float)) == 0;
         };
+        // Compare bits so tiny floating-point changes still invalidate an RMS
+        // result rather than reusing a gain computed from different settings.
         return sameDouble (a.compansion.levelIndependence, b.compansion.levelIndependence)
             && sameDouble (a.compansion.attackMilliseconds, b.compansion.attackMilliseconds)
             && sameDouble (a.compansion.releaseMilliseconds, b.compansion.releaseMilliseconds)
@@ -873,12 +1155,20 @@ void PkDistAudioProcessor::run()
 
     while (! threadShouldExit())
     {
+        // This worker polls at 5 ms cadence; the small wait limits idle CPU use
+        // without making the real-time processBlock callback wait for updates.
         wait (5);
 
+        // A grouped UI randomization is intentionally invisible to the worker
+        // until all controls and custom deviation data have been published.
         if (randomizationBatchActive.load (std::memory_order_acquire))
             continue;
 
         const auto randomRequest = randomRequestSequence.load (std::memory_order_acquire);
+        // Coalesce rapid edits: this request number identifies the newest desired
+        // random curve, so the worker need not replay earlier slider positions.
+        // Multiple GUI/host changes can arrive before this poll. A monotonically
+        // increasing request lets the worker skip obsolete random generations.
         if (randomRequest != randomRequestHandledSequence.load (std::memory_order_acquire))
         {
             if (! linearRandomMode.load (std::memory_order_acquire))
@@ -887,7 +1177,11 @@ void PkDistAudioProcessor::run()
             }
             else if (std::chrono::steady_clock::now() >= nextRandomGeneration)
             {
+                // Coalesce rapid slider edits into at most one generated set per
+                // 100 ms, then verify the request number before publishing it.
                 std::array<float, 7> fractions {};
+                // Fractions are unitless signed offsets; the curve builder later
+                // scales them by the user's maximum-deviation parameter.
                 for (auto& fraction : fractions)
                     fraction = 2.0f * randomGenerator.nextFloat() - 1.0f;
 
@@ -903,8 +1197,12 @@ void PkDistAudioProcessor::run()
             }
         }
 
+        // Poll atomic APVTS values and non-parameter state together. Only a
+        // changed curve, or changed reference settings while RMS is enabled, needs work.
         const auto requestedSnapshot = getTransferCurveParameters();
         const auto requestedReferenceSettings = getRmsReferenceSettings();
+        // Cache reference settings even while RMS is off, so enabling it later
+        // begins from the current detector and filter configuration.
         const auto curveChanged = ! hasRequestedSnapshot
             || ! sameCurveParameters (requestedSnapshot, lastRequestedSnapshot);
         const auto referenceSettingsChanged = ! hasRequestedSnapshot
@@ -919,6 +1217,7 @@ void PkDistAudioProcessor::run()
 
         TransferCurveParameters snapshot;
         uint64_t sequence = 0;
+        // A busy or already-consumed mailbox needs no expensive work this pass.
         if (! readNormalizationSnapshot (snapshot, sequence) || sequence == lastCalculatedSequence)
             continue;
 
@@ -926,6 +1225,8 @@ void PkDistAudioProcessor::run()
 
         auto prepared = PreparedTransferCurve {};
         if (snapshot.normalizeTC || snapshot.normalizeEveryStage)
+            // Static maps require curve range scans and extrema refinement, so
+            // compute them here rather than in the audio callback.
             prepared = prepareTransferCurve (snapshot, sequence);
         else
         {
@@ -933,17 +1234,25 @@ void PkDistAudioProcessor::run()
             prepared.generation = sequence;
         }
 
+        // RMS gain uses a complete stateful audio reference, separate from the
+        // static transfer-curve maps above; both calculations stay off-thread.
         const auto gain = snapshot.rmsNormalize
             ? calculateCompleteWetRmsGain (prepared, referenceSettings.compansion,
                   referenceSettings.sampleRate, referenceSettings.oversamplingEnabled,
                   referenceSettings.dcMix)
             : 1.0;
+        // Even with RMS disabled, publish a complete prepared record with unity
+        // gain so the audio thread can switch to this generation coherently.
         prepared.rmsGain = gain;
+        // Recheck every input before publishing; discard results made stale by
+        // a host/UI edit that arrived during the render.
         if (! randomizationBatchActive.load (std::memory_order_acquire)
             && mailboxSequence.load (std::memory_order_seq_cst) == sequence
             && sameCurveParameters (snapshot, getTransferCurveParameters())
             && sameReferenceSettings (referenceSettings, getRmsReferenceSettings()))
         {
+            // The checks above establish that the prepared curve, RMS gain, and
+            // generation all describe the same current parameter snapshot.
             computedNormalizationGain.store (static_cast<float> (gain), std::memory_order_relaxed);
             computedNormalizationSequence.store (sequence, std::memory_order_release);
             publishPreparedSnapshot (prepared);
@@ -954,6 +1263,11 @@ void PkDistAudioProcessor::run()
     }
 }
 
+// ======================================================================================================
+// Editor callbacks: when a host opens the plug-in window, createEditor() builds
+// a view attached to this processor; hasEditor() advertises that capability.
+// Closing the view does not destroy the processor's audio or parameter state.
+// ======================================================================================================
 juce::AudioProcessorEditor* PkDistAudioProcessor::createEditor()
 {
     return new PkDistAudioProcessorEditor (*this);
@@ -964,6 +1278,11 @@ bool PkDistAudioProcessor::hasEditor() const
     return true;
 }
 
+// ======================================================================================================
+// Identity and capability callbacks supply JUCE/host metadata: product name,
+// MIDI support, and tail length. pkDist is an audio effect with no MIDI stream
+// and no intentional output after input stops.
+// ======================================================================================================
 const juce::String PkDistAudioProcessor::getName() const
 {
     return JucePlugin_Name;
@@ -989,6 +1308,10 @@ double PkDistAudioProcessor::getTailLengthSeconds() const
     return 0.0;
 }
 
+// ======================================================================================================
+// Legacy host program callbacks: pkDist currently exposes one unnamed program.
+// Save/Load Preset are separate XML file actions, not entries in this list.
+// ======================================================================================================
 int PkDistAudioProcessor::getNumPrograms()
 {
     return 1;
@@ -1015,15 +1338,26 @@ void PkDistAudioProcessor::changeProgramName (int index, const juce::String& new
     juce::ignoreUnused (index, newName);
 }
 
+// ======================================================================================================
+// getStateInformation() is JUCE's host session-save callback. Copy the APVTS
+// ValueTree, add pkDist's non-parameter Linear/order metadata, then binary-wrap
+// its XML for the host to store with the project/session.
+// ======================================================================================================
 void PkDistAudioProcessor::getStateInformation (juce::MemoryBlock& destination)
 {
+    // APVTS copies registered host parameters. pkDist adds custom fields for
+    // deviations, mode, Active flags, and order before JUCE serializes the tree.
     auto state = parameters.copyState();
+    // ValueTree is JUCE's hierarchical state container. copyState() gives this
+    // callback a consistent tree to extend without mutating live APVTS state.
     const auto fractions = [&]
     {
         std::array<double, 7> snapshot {};
         readRandomFractions (snapshot);
         return snapshot;
     }();
+    // Store custom fields as XML properties so sessions also retain state that
+    // has no host automation parameter (notably exact Linear deviations).
     state.setProperty ("linearStateVersion", 1, nullptr);
     state.setProperty ("transferCurveStateVersion", 2, nullptr);
     state.setProperty ("transferCurveSequence",
@@ -1037,15 +1371,26 @@ void PkDistAudioProcessor::getStateInformation (juce::MemoryBlock& destination)
         state.setProperty ("linearRandomFraction" + juce::String (static_cast<int> (i)),
                            juce::String (doubleToRoundTripText (fractions[i])), nullptr);
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
+    // JUCE's binary wrapper is the format expected by host session callbacks.
     copyXmlToBinary (*xml, destination);
 }
 
+// ======================================================================================================
+// setStateInformation() is the matching host session-restore callback. Recover
+// APVTS and custom state, suppress side effects while replacing the ValueTree,
+// then republish order, Active flags, and exact deviations to the running DSP.
+// ======================================================================================================
 void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
+    // Host data is untrusted serialized input; getXmlFromBinary returns null
+    // for malformed data, in which case the running state is left untouched.
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
     if (xml != nullptr && xml->hasTagName (parameters.state.getType()))
     {
+        // Read metadata before replacing APVTS: replacement can notify listeners
+        // and affect dependent state such as Linear random-mode generation.
         const auto restoredState = juce::ValueTree::fromXml (*xml);
+        // Capture custom values before replaceState emits parameter callbacks.
         const auto restoreRandomMode = static_cast<bool> (
             restoredState.getProperty ("linearRandomMode", false));
         auto restoredOrder = defaultTransferCurveStageOrder;
@@ -1060,6 +1405,7 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         {
             for (auto childIndex = 0; childIndex < restoredState.getNumChildren(); ++childIndex)
             {
+                // APVTS parameter children are keyed by their stable internal ID.
                 const auto child = restoredState.getChild (childIndex);
                 if (child.getProperty ("id").toString() == parameterID)
                 {
@@ -1070,11 +1416,12 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
             return false;
         };
 
-        // Older APVTS-only states may not contain the custom sequence property.
-        // Prefer the current indexed parameter, then reconstruct from the former
-        // six normalized position parameters if present.
+        // Older host states may lack custom order metadata. Prefer the current
+        // single index, then translate the former six normalized position values.
         if (! hasRestoredOrder)
         {
+            // Prefer the current one-parameter representation. Older sessions
+            // used six normalized stage slots and need a compatibility decode.
             auto parameterValue = 0.0f;
             if (findParameterValue ("stageOrder", parameterValue))
             {
@@ -1107,6 +1454,8 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
                 }
             }
         }
+        // Older sessions predate the Filter stage, so absent Active metadata for
+        // that stage is interpreted as off after checking the saved format/order.
         std::array<bool, 6> restoredActiveStages { true, true, true, true, true, true };
         for (size_t i = 0; i < restoredActiveStages.size(); ++i)
             restoredActiveStages[i] = static_cast<bool> (restoredState.getProperty (
@@ -1114,6 +1463,8 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         if (isLegacyOrder || ! hasSixStageOrder)
             restoredActiveStages[static_cast<size_t> (TransferCurveStage::filterLowPass)] = false;
         std::array<double, 7> restoredFractions {};
+        // Parse exact decimal text before replacing the tree; invalid legacy
+        // custom properties fall back to neutral deviations, not partial values.
         for (size_t i = 0; i < restoredFractions.size(); ++i)
         {
             const auto encoded = restoredState.getProperty (
@@ -1122,12 +1473,19 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
                 restoredFractions[i] = 0.0;
         }
 
+        // replaceState synchronizes APVTS and may notify listeners. The guard
+        // suppresses dependent effects during replacement; afterward publish
+        // custom state explicitly so restored controls cannot regenerate the saved deviations.
         restoringState.store (true, std::memory_order_release);
+        // Suppress parameterChanged side effects while APVTS broadcasts this
+        // replacement. The explicit republish below is the single handoff to DSP.
         const auto request = randomRequestSequence.fetch_add (1, std::memory_order_acq_rel) + 1;
         randomRequestHandledSequence.store (request, std::memory_order_release);
         parameters.replaceState (restoredState);
         if (isLegacyOrder || ! hasSixStageOrder)
         {
+            // Old sessions predate these controls, so install their historical
+            // defaults through the host-notifying API after the tree replacement.
             for (const auto& defaultValue : std::array<std::pair<const char*, float>, 4> {
                      std::pair { "filterCutoffHz", 20000.0f },
                      std::pair { "filterSlope", 6.0f },
@@ -1141,6 +1499,8 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         }
         if (hasRestoredOrder)
             setTransferCurveStageOrder (restoredOrder);
+        // Reapply non-APVTS metadata after parameter restoration so the packed
+        // order, Active atomics, and full-precision random fractions agree.
         for (size_t i = 0; i < restoredActiveStages.size(); ++i)
             setActiveStage (i, restoredActiveStages[i]);
         linearRandomMode.store (restoreRandomMode, std::memory_order_release);
@@ -1150,11 +1510,18 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
     }
 }
 
+// ======================================================================================================
+// createPresetXmlText() is the Save Preset path called by the editor. It writes
+// registered host-visible parameters in order, plus Linear mode and seven exact
+// deviations that are processor state rather than host parameters.
+// ======================================================================================================
 juce::String PkDistAudioProcessor::createPresetXmlText()
 {
     juce::XmlElement root ("pkdistPreset");
     root.setAttribute ("formatVersion", "1");
     auto parametersElement = std::make_unique<juce::XmlElement> ("parameters");
+    // Use AudioProcessor's registration list to preserve host order and each
+    // exact visible name; internal APVTS IDs remain separate from preset names.
     for (auto* hostedParameter : getParameters())
     {
         auto* parameter = dynamic_cast<juce::AudioProcessorParameterWithID*> (hostedParameter);
@@ -1172,6 +1539,8 @@ juce::String PkDistAudioProcessor::createPresetXmlText()
     }
     root.addChildElement (parametersElement.release());
 
+    // Linear mode/fractions are processor state beyond the host parameter list.
+    // max_digits10 text preserves each stored double exactly on a reload.
     auto* deviationsElement = new juce::XmlElement ("linearDeviations");
     deviationsElement->setAttribute ("mode",
         linearRandomMode.load (std::memory_order_acquire) ? "random" : "twoSegment");
@@ -1188,9 +1557,16 @@ juce::String PkDistAudioProcessor::createPresetXmlText()
     return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + root.toString() + "\n";
 }
 
+// ======================================================================================================
+// loadPresetXmlText() is the Load Preset path called by the editor. It validates
+// the entire XML into temporary state before applying anything, then reuses
+// setStateInformation() to synchronize APVTS, attachments, custom state, and DSP.
+// ======================================================================================================
 bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
                                               juce::String& errorMessage)
 {
+    // The parser builds temporary data only. Every early return below occurs
+    // before APVTS replacement, so a bad file cannot half-apply to the plug-in.
     const auto fail = [&errorMessage] (const juce::String& message)
     {
         errorMessage = message;
@@ -1206,6 +1582,8 @@ bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
     if (parameterXml == nullptr || deviationsXml == nullptr || xml->getNumChildElements() != 2)
         return fail ("The preset is missing its parameters or Linear deviations section.");
 
+    // Host-visible names identify preset entries; APVTS IDs remain the internal
+    // keys used for host automation and session state.
     struct RegisteredParameter
     {
         juce::String hostName;
@@ -1213,6 +1591,7 @@ bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
         juce::RangedAudioParameter* parameter = nullptr;
     };
     std::vector<RegisteredParameter> registeredParameters;
+    // Build the reverse name-to-ID map from the same live host list used to save.
     for (auto* hostedParameter : getParameters())
         if (auto* parameterWithID = dynamic_cast<juce::AudioProcessorParameterWithID*> (hostedParameter);
             parameterWithID != nullptr)
@@ -1220,6 +1599,10 @@ bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
                 registeredParameters.push_back ({ hostedParameter->getName (128),
                                                   parameterWithID->paramID, ranged });
 
+    // Stage a complete APVTS-shaped tree away from live state. Only after all
+    // incoming values pass validation will this tree be applied.
+    // Start with current values, then overwrite each required entry as it is
+    // validated. This keeps the staged tree in APVTS's expected internal-ID form.
     auto stagedState = juce::ValueTree (parameters.state.getType());
     for (const auto& registered : registeredParameters)
     {
@@ -1232,8 +1615,12 @@ bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
 
     std::vector<bool> seenParameters (registeredParameters.size(), false);
     int stageOrderIndex = -1;
+    // Map visible names to registered parameters and reject duplicate, unknown,
+    // out-of-range, or off-step values before changing the running processor.
     for (auto* item : parameterXml->getChildIterator())
     {
+        // XML uses host-visible names for portability/readability; the matching
+        // registered record translates that name back to APVTS's stable ID.
         if (! item->hasTagName ("PARAM"))
             return fail ("The preset contains an unexpected element in parameters.");
         const auto hostName = item->getStringAttribute ("id");
@@ -1252,10 +1639,14 @@ bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
             return fail ("A parameter value is missing or is not a finite number: " + hostName);
         auto* parameter = registered->parameter;
         const auto range = parameter->getNormalisableRange();
+        // Native values are checked before float conversion, preventing values
+        // outside the parameter's domain from being silently clipped by JUCE.
         if (value < range.start || value > range.end
             || value < -static_cast<double> (std::numeric_limits<float>::max())
             || value > static_cast<double> (std::numeric_limits<float>::max()))
             return fail ("A parameter value is outside its supported range: " + hostName);
+        // Preset values are native units, unlike host automation's 0..1 values.
+        // Validate range and legal snapping before placing the value in staged APVTS state.
         const auto native = static_cast<float> (value);
         if (std::abs (range.snapToLegalValue (native) - native) > 1.0e-5f)
             return fail ("A parameter value is not a legal value: " + hostName);
@@ -1271,6 +1662,8 @@ bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
         || stageOrderIndex < 0)
         return fail ("The preset is missing one or more pkDist parameters.");
 
+    // Linear mode and deviations are custom processor state, not host parameters.
+    // Validate all seven indexed doubles before applying the preset.
     const auto mode = deviationsXml->getStringAttribute ("mode");
     if (mode != "random" && mode != "twoSegment")
         return fail ("The Linear deviation mode is invalid or missing.");
@@ -1280,6 +1673,8 @@ bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
     std::array<bool, 7> seenDeviations {};
     for (auto* item : deviationsXml->getChildIterator())
     {
+        // Index, rather than child order, defines which stored Linear segment
+        // receives each exact double fraction.
         if (! item->hasTagName ("deviation"))
             return fail ("The preset contains an unexpected Linear deviation element.");
         const auto index = item->getIntAttribute ("index", -1);
@@ -1313,6 +1708,8 @@ bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
     if (release < attack)
         return fail ("Release must be greater than or equal to Attack in a preset.");
 
+    // Add the metadata expected by the session restore path, then use that one
+    // application route so host/UI/DSP state stay synchronized.
     stagedState.setProperty ("linearStateVersion", 1, nullptr);
     stagedState.setProperty ("transferCurveStateVersion", 2, nullptr);
     stagedState.setProperty ("transferCurveSequence",
@@ -1336,6 +1733,10 @@ bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
     return true;
 }
 
+// ======================================================================================================
+// createPluginFilter() is JUCE's plug-in factory entry point. The VST3 wrapper
+// calls it when a host instantiates pkDist, before lifecycle callbacks begin.
+// ======================================================================================================
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new PkDistAudioProcessor();

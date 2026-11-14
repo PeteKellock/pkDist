@@ -4,37 +4,53 @@
 #include <cmath>
 #include <iostream>
 
+// ======================================================================================================
+// Unit tests for the memoryless transfer-curve functions and their parameter mappings. These pure-function
+// checks complement the block-level tests that exercise PkDistDspKernel and the processor.
+// ======================================================================================================
+
 namespace
 {
-bool near (double actual, double expected, double tolerance)
-{
-    return std::abs (actual - expected) <= tolerance;
-}
+    // ======================================================================================================
+    // Independent expected-value helpers let the tests compare production curve functions with the formulas.
+    // ======================================================================================================
+    bool near (double actual, double expected, double tolerance)
+    {
+        return std::abs (actual - expected) <= tolerance;
+    }
 
-double expectedBlend (double u, double bend, double mix)
-{
-    const auto e = std::expm1 (-bend * u) / std::expm1 (-bend);
-    const auto l = std::log1p (u * std::expm1 (bend)) / bend;
-    return (1.0 - mix) * e + mix * l;
-}
+    double expectedBlend (double u, double bend, double mix)
+    {
+        const auto e = std::expm1 (-bend * u) / std::expm1 (-bend);
+        const auto l = std::log1p (u * std::expm1 (bend)) / bend;
+        return (1.0 - mix) * e + mix * l;
+    }
 
-double expectedSingle (double x, double bend, double mix)
-{
-    return 2.0 * expectedBlend ((x + 1.0) * 0.5, bend, mix) - 1.0;
-}
+    double expectedSingle (double x, double bend, double mix)
+    {
+        return 2.0 * expectedBlend ((x + 1.0) * 0.5, bend, mix) - 1.0;
+    }
 
-double expectedSplit (double x, double bend, double upperReversal,
-                      double lowerReversal, double mix)
-{
-    const auto upperBend = bend * (2.0 * upperReversal - 1.0);
-    const auto lowerBend = bend * (1.0 - 2.0 * lowerReversal);
-    return x >= 0.0 ? expectedBlend (x, upperBend, mix)
-                    : -expectedBlend (-x, lowerBend, mix);
-}
-}
+    double expectedSplit (double x, double bend, double upperReversal,
+                          double lowerReversal, double mix)
+    {
+        const auto upperBend = bend * (2.0 * upperReversal - 1.0);
+        const auto lowerBend = bend * (1.0 - 2.0 * lowerReversal);
+        return x >= 0.0 ? expectedBlend (x, upperBend, mix)
+                        : -expectedBlend (-x, lowerBend, mix);
+    }
+} // namespace
 
+// ======================================================================================================
+// Runs the transfer-curve identity, shaping, stage-order, range, and normalization-related assertions.
+// ======================================================================================================
 int main()
 {
+    // --- Verify default identity and static normalization maps. ---
+    // A prepared final map should span the normalized output range, while
+    // per-stage mode should normalize only the configured nonlinear stages.
+    // Start from the default identity, then exercise range estimation and the
+    // affine maps used by final-curve and per-stage normalization.
     TransferCurveParameters identity;
     for (const auto x : { -1.0, -0.5, 0.0, 0.5, 1.0 })
         if (! near (evaluateTransferCurve (x, identity), x, 1.0e-12))
@@ -102,6 +118,8 @@ int main()
     if (! near (minimum, -1.0, 0.015) || ! near (maximum, 1.0, 0.015))
         return 52;
 
+    // Degenerate or non-finite curves must keep finite output and choose safe
+    // affine coefficients rather than amplifying an undefined range.
     auto constantCurve = identity;
     constantCurve.linearPosition = -1.0;
     constantCurve.linearDeviation = 1.0;
@@ -165,6 +183,8 @@ int main()
     std::cout << "Representative coefficient preparation: " << representativeMicros << " us; "
               << "high-frequency/sharp preparation: " << preparationMicros << " us\n";
 
+    // RMS compensation is runtime level state, not part of the static transfer
+    // curve evaluator used by these pure-function tests.
     auto rmsIndependent = tcOnly;
     rmsIndependent.rmsNormalize = false;
     const auto rmsOffPrepared = prepareTransferCurve (rmsIndependent, 7);
@@ -174,6 +194,10 @@ int main()
                 evaluatePreparedTransferCurve (0.29, rmsOnPrepared), 0.0))
         return 56;
 
+    // Independently evaluate polynomial -> sinusoid -> clipping so stage order
+    // and each stage's input are checked against the formulas.
+    // Compute a serial expected value independently so an accidental change in
+    // stage input (for example sinusoid before polynomial) is detected.
     auto polySinu = identity;
     polySinu.a1 = 0.65;
     polySinu.a2 = -0.2;
@@ -213,6 +237,8 @@ int main()
                    -0.42, 1.0e-12))
         return 66;
 
+    // Frequency means complete cycles across x=-1..1; quarter-cycle probes
+    // check both the count and phase locations without relying on a plot.
     auto cycles = identity;
     cycles.depth = 1.0;
     cycles.phaseDegrees = 0.0;
@@ -231,6 +257,8 @@ int main()
             }
     }
 
+    // Scaling zero must be bit-for-bit legacy behavior. Nonzero scaling then
+    // checks depth direction, cycle redistribution, and continuity at ±1.
     auto scaledSinusoid = identity;
     scaledSinusoid.depth = 0.73;
     scaledSinusoid.frequency = 3.0;
@@ -315,6 +343,8 @@ int main()
     if (! near (evaluateTransferCurve (q, polySinu), expectedZeroDepth, 1.0e-12))
         return 46;
 
+    // Linear knee tests cover positive/negative displacement, both endpoint
+    // positions, zero deviation, and the identity extension outside the range.
     auto linearTwo = identity;
     linearTwo.linearPosition = 0.625;
     linearTwo.linearDeviation = 0.6;
@@ -360,6 +390,8 @@ int main()
     if (! near (evaluateLinearCurve (0.0, centeredPosition), 0.5, 1.0e-12))
         return 59;
 
+    // Random mode uses seven stored fractions for interior breakpoints; varying
+    // segment count changes which prefix of that array participates.
     auto linearRandom = identity;
     linearRandom.linearMode = LinearCurveMode::random;
     linearRandom.linearSegments = 4;
@@ -395,6 +427,7 @@ int main()
         if (evaluateLinearCurve (x, linearRandom) != x)
             return 38;
 
+    // Isolate each polynomial term at x=.5 to check its power independently.
     for (const auto order : { 1, 2, 3, 4, 5 })
     {
         auto singleTerm = identity;
@@ -409,6 +442,8 @@ int main()
             return 10 + order;
     }
 
+    // Compare exponential/log helpers against independent formulas at both
+    // halves, the center, and the endpoints before testing serial composition.
     auto exponentialLog = identity;
     exponentialLog.singleCurve = 7.35;
     exponentialLog.expLogMix = 0.37;
@@ -557,6 +592,8 @@ int main()
     if (! near (calculateTransferCurveGain (rmsIdentity), 1.0, 1.0e-12))
         return 8;
 
+    // Parsing accepts supported letters case-insensitively but must reject
+    // incomplete or duplicate permutations without replacing the prior order.
     auto parsedOrder = defaultTransferCurveStageOrder;
     if (! parseTransferCurveStageOrder ("c-sPeLf!", parsedOrder)
         || formatTransferCurveStageOrder (parsedOrder) != "CSPELF"
@@ -569,6 +606,10 @@ int main()
         || formatTransferCurveStageOrder (parsedOrder) != "ECPSLF")
         return 65;
 
+    // Visit every permutation and verify preparation stays finite and maps the
+    // output range even when the static curve includes the live filter stage.
+    // Exhaust all 6! orders: preparation must remain finite and filter's static
+    // response must remain unity regardless of where the live filter is placed.
     auto permutation = defaultTransferCurveStageOrder;
     auto permutationCount = 0;
     auto permutationCurve = normalizedCase;

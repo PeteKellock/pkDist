@@ -3,6 +3,17 @@
 #include <cstring>
 #include <limits>
 
+// ======================================================================================================
+// PkDistDspKernel.cpp is the sample-processing implementation behind
+// PkDistAudioProcessor::processBlock(). It combines the prepared transfer curve,
+// optional low-pass filtering/4x oversampling, level independence, DC removal,
+// and the smoothed dry/wet blend using state prepared before audio starts.
+// ======================================================================================================
+
+// ======================================================================================================
+// getCurveValues() flattens the curve controls into the same fixed order used by
+// the kernel's smoothing arrays. Keep this list aligned with TransferCurve.h.
+// ======================================================================================================
 std::array<float, 17> PkDistDspKernel::getCurveValues (const TransferCurveParameters& p)
 {
     return { static_cast<float> (p.a1), static_cast<float> (p.a2),
@@ -17,8 +28,14 @@ std::array<float, 17> PkDistDspKernel::getCurveValues (const TransferCurveParame
              static_cast<float> (p.sinusoidFrequencyScaling) };
 }
 
+// ======================================================================================================
+// FilterBank methods design/reset/run the low-pass sections. configure() uses
+// cutoff in Hz, slope in dB/octave, and the active (normal or 4x) sample rate.
+// ======================================================================================================
 void PkDistDspKernel::FilterBank::configure (double cutoff, int slope, double rate) noexcept
 {
+    // Keep the cutoff below Nyquist and quantize slope to 6 dB/octave sections;
+    // the integer order then determines one first-order or several biquad stages.
     cutoff = std::clamp (cutoff, 5.0, std::max (5.0, rate * 0.45));
     slope = std::clamp (slope, 6, 48);
     slope = ((slope + 3) / 6) * 6;
@@ -31,6 +48,8 @@ void PkDistDspKernel::FilterBank::configure (double cutoff, int slope, double ra
     slopeDbPerOctave = slope;
     sampleRate = rate;
     reset();
+    // The bilinear-transform frequency term maps the analog Butterworth design
+    // into the current sample rate. Odd orders start with a first-order section.
     const auto order = slope / 6;
     const auto k = std::tan (transferCurvePi * cutoff / rate);
     auto section = 0;
@@ -43,6 +62,8 @@ void PkDistDspKernel::FilterBank::configure (double cutoff, int slope, double ra
         };
     }
 
+    // Remaining pole pairs use Butterworth Q values, producing the requested
+    // monotonic low-pass slope without resonant peaking.
     const auto biquadCount = order / 2;
     for (auto index = 0; index < biquadCount; ++index)
     {
@@ -70,6 +91,8 @@ void PkDistDspKernel::FilterBank::reset() noexcept
 
 float PkDistDspKernel::FilterBank::process (float input, size_t channel) noexcept
 {
+    // Each section is transposed direct-form II; state is per section/channel
+    // and persists across blocks to preserve filter continuity.
     auto value = input;
     for (auto section = 0; section < sectionCount; ++section)
     {
@@ -83,6 +106,11 @@ float PkDistDspKernel::FilterBank::process (float input, size_t channel) noexcep
     return value;
 }
 
+// ======================================================================================================
+// evaluateChainSample() applies the ordered active stages to one sample, inserts
+// the stateful low-pass at its selected position, and applies requested static
+// affine normalizers. The caller selects smoothed or snapshot curve parameters.
+// ======================================================================================================
 float PkDistDspKernel::evaluateChainSample (float input,
                                            const PreparedTransferCurve& prepared,
                                            FilterBank& filter, size_t channel,
@@ -91,11 +119,15 @@ float PkDistDspKernel::evaluateChainSample (float input,
                                            double sampleRate) noexcept
 {
     juce::ignoreUnused (sampleRate);
+    // Use prepared.parameters for discrete switches/order and choose the live
+    // smoother copy only for continuous curve coefficients.
     const auto& p = prepared.parameters;
     const auto& curve = useSmoothedCurve && smoothed != nullptr ? *smoothed : p;
     auto value = static_cast<double> (input);
     for (const auto stage : p.stageOrder)
     {
+        // The same ordered pass is used at normal rate and 4x. Filter is special:
+        // it must advance its state even while bypassed so reactivation is warm.
         const auto active = p.activeStages[static_cast<size_t> (stage)];
         if (stage == TransferCurveStage::filterLowPass)
         {
@@ -106,6 +138,8 @@ float PkDistDspKernel::evaluateChainSample (float input,
         }
         if (! active)
             continue;
+        // Non-filter stages are memoryless and consume the previous stage's
+        // output; the prepared affine map is indexed by the stage identity.
         value = evaluateTransferCurveStage (stage, value, curve);
         const auto hasStageNormalizer = stage == TransferCurveStage::polynomial
                                      || stage == TransferCurveStage::sinusoid
@@ -114,18 +148,32 @@ float PkDistDspKernel::evaluateChainSample (float input,
             value = applyCurveNormalization (value, prepared.stages[static_cast<size_t> (stage)]);
     }
     if (p.normalizeTC)
+        // Final normalization belongs after every active stage in the order.
         value = applyCurveNormalization (value, prepared.finalCurve);
+    // Never allow a bad intermediate to poison the audio stream; passthrough is
+    // the conservative fallback for this sample.
     return std::isfinite (value) ? static_cast<float> (value) : input;
 }
 
+// ======================================================================================================
+// prepare() runs before this kernel starts processing. The processor calls it
+// from prepareToPlay(); worker-owned kernels call it before reference rendering.
+// It allocates buffers, initializes filters/smoothers, and records the format.
+// ======================================================================================================
 void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maximumChannels,
                                const PkDistDspTargets& initialTargets)
 {
+    // The host invokes this before streaming; RMS and graph workers also prepare
+    // private kernels before rendering their own deterministic buffers.
+    // Set smoother time constants in seconds, then seed current and target
+    // values together so startup does not fade from zero/default state.
     constexpr auto curveSmoothingSeconds = 0.02;
     processingSampleRate = juce::jmax (1.0, sampleRate);
     const auto initialCurveValues = getCurveValues (initialTargets.curve);
     for (size_t i = 0; i < smoothedCurveParameters.size(); ++i)
     {
+        // JUCE's SmoothedValue emits a linear ramp over the requested duration.
+        // Seed current and target together so the first block starts at saved state.
         smoothedCurveParameters[i].reset (sampleRate, curveSmoothingSeconds);
         smoothedCurveParameters[i].setCurrentAndTargetValue (initialCurveValues[i]);
         oversampledCurveSmoothers[i].reset (sampleRate * 4.0, curveSmoothingSeconds);
@@ -142,6 +190,7 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
     curveTransitionMix.reset (sampleRate, 0.02);
     curveTransitionMix.setCurrentAndTargetValue (1.0f);
     currentPreparedCurve = initialTargets.preparedCurve;
+    // Clear transition bookkeeping whenever the sample format is re-prepared.
     hasPreparedCurve = true;
     transitioningCurve = false;
     hasPendingPreparedCurve = false;
@@ -150,6 +199,8 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
     oversamplingMix.reset (sampleRate, 0.015);
     oversamplingMix.setCurrentAndTargetValue (initialTargets.oversamplingEnabled ? 1.0f : 0.0f);
 
+    // Allocate every scratch buffer and oversampler here. process() can then
+    // handle a long host block in chunks without resizing from the audio thread.
     preparedBlockSize = juce::jmax (1, maximumBlockSize);
     preparedChannels = juce::jlimit (1, 2, maximumChannels);
     preCompandedBuffer.setSize (preparedChannels, preparedBlockSize, false, false, true);
@@ -160,6 +211,8 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
     oversampledWetBuffer.setSize (2, preparedBlockSize, false, false, true);
     oversampledTransitionWetBuffer.setSize (2, preparedBlockSize, false, false, true);
 
+    // Both filter banks begin from the same design; one becomes the transition
+    // destination later, allowing coefficient/state changes to crossfade.
     activeFilterBank = 0;
     transitionWetAlignmentActive = false;
     for (auto& bank : normalFilterBanks)
@@ -169,11 +222,15 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
         bank.configure (std::min (initialTargets.curve.filterCutoffHz, sampleRate * 0.45),
                         initialTargets.curve.filterSlopeDbPerOctave, sampleRate * 4.0);
 
+    // Oversampling introduces fixed latency. Delay dry, wet, and compansion gain
+    // by the same amount so their samples still correspond at the final blend.
     const juce::dsp::ProcessSpec delaySpec {
         sampleRate, static_cast<uint32_t> (preparedBlockSize), 1u
     };
     for (auto& delay : alignmentDelays)
     {
+        // Prepare delay lines before audio begins; fixed latency is shared by
+        // the dry path and every wet candidate used during transitions.
         delay.setMaximumDelayInSamples (juce::jmax (1, fixedLatencySamples));
         delay.prepare (delaySpec);
         delay.setDelay (static_cast<float> (fixedLatencySamples));
@@ -192,6 +249,8 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
     gainAlignmentDelay.reset();
     for (auto sample = 0; sample < fixedLatencySamples; ++sample)
     {
+        // Prime detector-gain delay with unity, so initial samples are not
+        // multiplied by the delay line's zero-filled startup contents.
         gainAlignmentDelay.pushSample (0, 1.0f);
         gainAlignmentDelay.popSample (0);
     }
@@ -206,9 +265,16 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
         std::exp (-2.0 * std::acos (-1.0) * 5.0 / safeSampleRate));
 }
 
+// ======================================================================================================
+// Prepared-curve transition helpers crossfade old/new curve and normalization
+// snapshots. A second filter bank preserves state when the filter path changes;
+// later requests are queued until the current transition completes.
+// ======================================================================================================
 void PkDistDspKernel::beginPreparedTransition (const PreparedTransferCurve& snapshot,
                                                float normalizationGain) noexcept
 {
+    // Preserve the currently audible state as the fade's source and keep the
+    // destination's gain paired with its own prepared curve.
     transitionFromCurve = currentPreparedCurve;
     transitionToCurve = snapshot;
     transitionFromNormalizationGain = smoothedNormalizationGain.getCurrentValue();
@@ -223,11 +289,15 @@ void PkDistDspKernel::beginPreparedTransition (const PreparedTransferCurve& snap
             == transitionToCurve.parameters.filterSlopeDbPerOctave;
     if (sameFilterPath)
     {
+        // Same order/cutoff/slope means filter delay state is still valid; copy
+        // it so both sides of the curve fade begin at the same filter history.
         normalFilterBanks[nextBank] = normalFilterBanks[activeFilterBank];
         oversampledFilterBanks[nextBank] = oversampledFilterBanks[activeFilterBank];
     }
     else
     {
+        // A changed filter path needs freshly designed coefficients and state;
+        // the alternate bank ramps in while the current bank keeps processing.
         normalFilterBanks[nextBank].configure (snapshot.parameters.filterCutoffHz,
             snapshot.parameters.filterSlopeDbPerOctave, processingSampleRate);
         oversampledFilterBanks[nextBank].configure (
@@ -243,6 +313,8 @@ void PkDistDspKernel::beginPreparedTransition (const PreparedTransferCurve& snap
 void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapshot,
                                            float normalizationGain) noexcept
 {
+    // This comparison runs once per host block. It chooses whether the new
+    // prepared data can be promoted directly or needs a two-bank audio crossfade.
     if (! hasPreparedCurve)
     {
         currentPreparedCurve = snapshot;
@@ -265,6 +337,8 @@ void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapsho
             != currentPreparedCurve.parameters.filterSlopeDbPerOctave;
     if (transitioningCurve)
     {
+        // A new target arriving mid-fade replaces the one-slot pending target;
+        // the current fade always reaches a valid endpoint before another begins.
         const auto differsFromTransitionTarget = snapshot.generation != transitionToCurve.generation
             || std::memcmp (&snapshot.parameters.filterCutoffHz,
                             &transitionToCurve.parameters.filterCutoffHz,
@@ -274,6 +348,8 @@ void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapsho
             || std::abs (normalizationGain - transitionToNormalizationGain) > 1.0e-6f;
         if (differsFromTransitionTarget)
         {
+            // Keep only the latest requested snapshot while a fade is active;
+            // starting overlapping fades would make filter-bank ownership ambiguous.
             pendingPreparedCurve = snapshot;
             pendingNormalizationGain = normalizationGain;
             hasPendingPreparedCurve = true;
@@ -287,6 +363,8 @@ void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapsho
         && ! filterSettingsChanged && ! normalizationGainChanged)
         return;
 
+    // A transition is required when either side uses prepared normalization,
+    // filter history/order changes, RMS generation changes, or gain changes.
     const auto rmsTransition = currentPreparedCurve.parameters.rmsNormalize
         || snapshot.parameters.rmsNormalize;
     if (! fromUsesNormalization && ! toUsesNormalization && ! filterSettingsChanged
@@ -300,16 +378,31 @@ void PkDistDspKernel::updatePreparedTarget (const PreparedTransferCurve& snapsho
     beginPreparedTransition (snapshot, normalizationGain);
 }
 
+// ======================================================================================================
+// process() is called once per host audio block. It updates targets, smooths
+// controls, processes chunks through the curve/filter/compansion paths, aligns
+// wet and dry latency, and writes the final Amount blend back into buffer.
+// All buffers and DSP objects were prepared earlier; this path must not allocate
+// or wait for another thread.
+// ======================================================================================================
 void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChannels,
                                const PkDistDspTargets& targets) noexcept
 {
+    // The processor supplies a block-level target snapshot. The kernel owns the
+    // sample-rate state (smoothers, filters, delays, oversamplers) and advances
+    // that state here; no parameter-tree or GUI calls belong in this callback.
     jassert (inputChannels >= 0 && inputChannels <= preparedChannels);
     jassert (buffer.getNumSamples() >= 0);
 
+    // --- Latch this block's target values and start parameter ramps. ---
+    // Prepared curves arrive from the processor worker as immutable snapshots;
+    // copying target values here avoids repeated atomic reads in the sample loop.
     const auto curveTargets = getCurveValues (targets.curve);
     updatePreparedTarget (targets.preparedCurve, targets.normalizationGain);
     for (size_t i = 0; i < smoothedCurveParameters.size(); ++i)
     {
+        // Both paths receive the same endpoint values, but advance at their own
+        // rates: host-rate samples in the normal path and 4x samples in the other.
         smoothedCurveParameters[i].setTargetValue (curveTargets[i]);
         oversampledCurveSmoothers[i].setTargetValue (curveTargets[i]);
     }
@@ -325,8 +418,14 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
     const auto numSamples = buffer.getNumSamples();
     const auto oversamplingActive = targets.oversamplingEnabled
                                  || oversamplingMix.getCurrentValue() > 0.0f;
+    // --- Split oversized host blocks into preallocated scratch-buffer chunks. ---
+    // prepare() sizes temporary buffers to the host's expected maximum. A larger
+    // callback is still handled safely; persistent smoothers/delays continue
+    // across chunks so this boundary does not restart audio state.
     for (int chunkStart = 0; chunkStart < numSamples; chunkStart += preparedBlockSize)
     {
+        // chunkStart addresses the host buffer; scratch buffers use local sample
+        // indices beginning at zero for each chunk.
         const auto chunkSize = juce::jmin (preparedBlockSize, numSamples - chunkStart);
         const auto attackMilliseconds = std::isfinite (targets.compansion.attackMilliseconds)
             ? std::clamp (targets.compansion.attackMilliseconds,
@@ -339,10 +438,15 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             : attackMilliseconds;
         const auto releaseMilliseconds = std::max (attackMilliseconds,
                                                     requestedReleaseMilliseconds);
+        // Clamp again at the DSP boundary: tests or internal callers can build
+        // targets without passing through the APVTS parameter listener.
         const auto attackCoefficient = compansionEnvelopeCoefficient (
             attackMilliseconds, processingSampleRate);
         const auto releaseCoefficient = compansionEnvelopeCoefficient (
             releaseMilliseconds, processingSampleRate);
+        // --- Precondition the input for level-independent distortion. ---
+        // The linked detector follows the louder absolute channel, then its
+        // gain is delayed to line up with the wet path's fixed latency.
         auto* alignedGains = compansionGainBuffers.getWritePointer (0);
         for (int sample = 0; sample < chunkSize; ++sample)
         {
@@ -353,6 +457,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             const auto peak = inputChannels > 1
                 ? stereoLinkedPeak (left, right)
                 : std::abs (static_cast<double> (left));
+            // One detector envelope controls both stereo channels so the image
+            // does not shift when left and right have different levels.
             const auto gain = compansionEnvelope.nextGain (
                 peak, smoothedLevelIndependence.getNextValue(),
                 attackCoefficient, releaseCoefficient);
@@ -360,22 +466,32 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             alignedGains[sample] = gainAlignmentDelay.popSample (0);
             for (int channel = 0; channel < inputChannels; ++channel)
             {
+                // Store the pre-gained signal separately; the original host
+                // buffer remains available as the dry signal later in the block.
                 const auto original = buffer.getSample (channel, chunkStart + sample);
                 preCompandedBuffer.setSample (channel, sample,
                     gain == 1.0f ? original : original * gain);
             }
         }
 
+        // --- Produce the 4x branch when enabled or while its ramp is fading out. ---
+        // It runs alongside the normal-rate branch so the later modeMix can
+        // crossfade sample-aligned outputs without a discontinuous mode switch.
         auto oversampledBlock = juce::dsp::AudioBlock<float> (oversampledWetBuffer)
                                     .getSubBlock (0, static_cast<size_t> (chunkSize));
         auto oversampledTransitionBlock = juce::dsp::AudioBlock<float> (
             oversampledTransitionWetBuffer).getSubBlock (0, static_cast<size_t> (chunkSize));
         if (oversamplingActive)
         {
+            // AudioBlock is a non-owning view over the preallocated JUCE buffers.
+            // processSamplesUp writes 4 samples per input sample into those buffers.
             auto inputBlock = juce::dsp::AudioBlock<const float> (preCompandedBuffer)
                                   .getSubBlock (0, static_cast<size_t> (chunkSize));
             auto highRateBlock = oversampler.processSamplesUp (inputBlock);
             auto highRateTransitionBlock = transitionOversampler.processSamplesUp (inputBlock);
+            // --- Advance 4x controls and evaluate both sides of a curve transition. ---
+            // Parameter ramps run at the rate at which this branch consumes them;
+            // otherwise a 20 ms ramp would finish four times too quickly.
             for (size_t sample = 0; sample < highRateBlock.getNumSamples(); ++sample)
             {
                 const auto transitioning = transitioningCurve;
@@ -405,6 +521,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 highRateParameters.linearSegments = targets.curve.linearSegments;
                 highRateParameters.linearMaxDeviation = targets.curve.linearMaxDeviation;
                 highRateParameters.linearRandomFractions = targets.curve.linearRandomFractions;
+                // Stage order and Active state are discrete and come from the
+                // currently installed prepared curve, not from float smoothers.
                 highRateParameters.stageOrder = currentPreparedCurve.parameters.stageOrder;
                 highRateParameters.activeStages = currentPreparedCurve.parameters.activeStages;
                 for (size_t channel = 0; channel < highRateBlock.getNumChannels(); ++channel)
@@ -413,6 +531,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                     auto* toSamples = highRateTransitionBlock.getChannelPointer (channel);
                     if (transitioning)
                     {
+                        // During a prepared-curve transition, each oversampled
+                        // branch uses its own filter bank so histories remain valid.
                         fromSamples[sample] = evaluateChainSample (fromSamples[sample],
                             transitionFromCurve, oversampledFilterBanks[activeFilterBank],
                             channel, false, nullptr, processingSampleRate * 4.0);
@@ -422,6 +542,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                     }
                     else
                     {
+                        // Outside a transition, the mutable high-rate parameter
+                        // copy carries the current smoothed values into the chain.
                         fromSamples[sample] = evaluateChainSample (fromSamples[sample],
                             currentPreparedCurve, oversampledFilterBanks[activeFilterBank],
                             channel, true, &highRateParameters, processingSampleRate * 4.0);
@@ -434,6 +556,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
         }
         else
         {
+            // Keep 4x smoothers advancing at their own rate even while the
+            // oversampled branch is off, so re-enabling does not restart ramps.
             for (int sample = 0; sample < chunkSize * 4; ++sample)
             {
                 for (auto& smoother : oversampledCurveSmoothers)
@@ -441,12 +565,17 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             }
         }
 
+        // --- Evaluate the host-rate branch and assemble final output. ---
+        // This is the only branch when oversampling is off; otherwise it remains
+        // the reference side of the normal/4x blend.
         std::array<float*, 2> channelData {};
         for (auto channel = 0; channel < inputChannels; ++channel)
             channelData[static_cast<size_t> (channel)] = buffer.getWritePointer (channel) + chunkStart;
 
         for (auto sample = 0; sample < chunkSize; ++sample)
         {
+            // Continuous controls are sampled once per output sample. Linear
+            // custom state and discrete stage switches remain block snapshots.
             TransferCurveParameters current;
             current.a1 = smoothedCurveParameters[0].getNextValue();
             current.a2 = smoothedCurveParameters[1].getNextValue();
@@ -478,6 +607,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             const auto dcMix = smoothedDcMix.getNextValue();
             const auto modeMix = oversamplingMix.getNextValue();
             const auto transitioning = transitioningCurve;
+            // curveMix is shared across channels so stereo transitions stay
+            // linked; it advances once per frame rather than once per channel.
             const auto curveMix = transitioning ? curveTransitionMix.getNextValue() : 1.0f;
 
             for (auto channel = 0; channel < inputChannels; ++channel)
@@ -485,11 +616,16 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 const auto channelIndex = static_cast<size_t> (channel);
                 auto& input = channelData[channelIndex][sample];
                 const auto dry = input;
+                // The copied dry sample is still pre-compansion; compansion
+                // changes only the signal entering the distortion stages.
                 const auto companded = preCompandedBuffer.getSample (channel, sample);
                 auto normalWet = 0.0f;
                 auto normalTransitionWet = 0.0f;
                 if (transitioning)
                 {
+                    // Evaluate old and new complete stage chains in parallel.
+                    // Their separate filter histories avoid reusing stale state
+                    // when the filter settings or stage order changes.
                     normalWet = evaluateChainSample (companded,
                         transitionFromCurve, normalFilterBanks[activeFilterBank],
                         channelIndex, false, nullptr, processingSampleRate);
@@ -504,6 +640,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                         true, &current, processingSampleRate);
                     normalTransitionWet = normalWet;
                 }
+                // Align all candidates before mixing. The bank choice tracks
+                // whether a transition has swapped which wet path is current.
                 auto& dryAlignment = alignmentDelays[channelIndex * 2];
                 auto& wetAlignment = transitionWetAlignmentActive
                     ? transitionWetAlignmentDelays[channelIndex]
@@ -524,6 +662,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                     ? oversampledTransitionBlock.getChannelPointer (
                         static_cast<size_t> (channel))[sample]
                     : 0.0f;
+                // First crossfade processing rate, then undo the dynamic
+                // detector lift; static RMS compensation is applied afterward.
                 const auto curveOutput = alignedNormalWet
                     + modeMix * (oversampledWet - alignedNormalWet);
                 const auto transitionCurveOutput = alignedTransitionNormalWet
@@ -534,6 +674,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                     processed /= alignedGain;
                 if (transitioning)
                 {
+                    // A transition can interpolate between two distinct
+                    // normalization gains because each curve has its own RMS result.
                     auto transitionProcessed = transitionCurveOutput;
                     if (alignedGain > 1.0f)
                         transitionProcessed /= alignedGain;
@@ -544,6 +686,9 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 else
                     processed *= normalizationGain;
 
+                // --- Apply optional DC blocking, then the Dry/Wet control. ---
+                // This one-pole recurrence is evaluated continuously so toggling
+                // Remove DC crossfades its effect without resetting filter state.
                 const auto blocked = processed - previousDcInput[channelIndex]
                                    + dcFilterCoefficient * previousDcOutput[channelIndex];
                 previousDcInput[channelIndex] = processed;
@@ -552,12 +697,17 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 input = alignedDry + amount * (processed - alignedDry);
             }
 
+            // --- Finish a prepared-curve transition at its ramp endpoint. ---
+            // State promotion occurs after every channel for this sample has
+            // used the old/new pair, preventing a mid-frame stereo mismatch.
             if (transitioningCurve && curveTransitionMix.getCurrentValue() >= 1.0f)
             {
                 activeFilterBank = 1u - activeFilterBank;
                 transitionWetAlignmentActive = ! transitionWetAlignmentActive;
                 currentPreparedCurve = transitionToCurve;
                 transitioningCurve = false;
+                // The destination is now canonical. Snap both smoother banks to
+                // its exact values so the next sample does not ramp back to old data.
                 const auto completedCurveValues = getCurveValues (
                     currentPreparedCurve.parameters);
                 for (size_t parameter = 0; parameter < completedCurveValues.size(); ++parameter)
@@ -571,6 +721,8 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                     transitionToNormalizationGain);
                 if (hasPendingPreparedCurve)
                 {
+                    // Only the newest queued snapshot matters: compare it to the
+                    // just-promoted curve and skip work if it is already equivalent.
                     const auto pending = pendingPreparedCurve;
                     hasPendingPreparedCurve = false;
                     const auto pendingUsesNormalization = pending.parameters.normalizeTC
@@ -592,6 +744,9 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                         || pending.parameters.activeStages
                             != currentPreparedCurve.parameters.activeStages)
                     {
+                        // Changes requiring new filter/normalization preparation
+                        // use the two-bank transition; simple changes can promote
+                        // directly because they do not invalidate accumulated state.
                         if (pendingUsesNormalization
                             || currentPreparedCurve.parameters.normalizeTC
                             || currentPreparedCurve.parameters.normalizeEveryStage
@@ -614,12 +769,20 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
     if (! targets.oversamplingEnabled && oversamplingMix.getCurrentValue() <= 0.0f
         && oversamplingActive)
     {
+        // Reset only after the fade reaches zero. Resetting at the toggle moment
+        // would truncate the oversampled tail during the crossfade.
         oversampler.reset();
         for (auto& bank : oversampledFilterBanks)
             bank.reset();
     }
 }
 
+// ======================================================================================================
+// The processor worker normally calls this to render deterministic noise through
+// a temporary kernel off the audio thread, measuring centered dry/wet energy at
+// four input levels. Gain is limited to -36..+3 dB; the optional output reports
+// the unclamped requested gain in dB for diagnostics.
+// ======================================================================================================
 double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
                                     const CompansionParameters& compansion,
                                     double sampleRate, bool oversamplingEnabled,
@@ -629,6 +792,8 @@ double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
     constexpr auto maximumGainDb = 3.0;
     constexpr auto inverseUInt24Max = 1.0 / 16777215.0;
     constexpr auto blockSize = 256;
+    // Estimate warm-up from the slowest stateful stage, then wait twenty time
+    // constants so the captured energy is not dominated by startup response.
     const auto safeSampleRate = std::isfinite (sampleRate) ? juce::jmax (1.0, sampleRate) : 44100.0;
     const auto attackSeconds = std::clamp (compansion.attackMilliseconds,
         compansionMinimumTimeMilliseconds, compansionMaximumTimeMilliseconds) * 0.001;
@@ -648,6 +813,8 @@ double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
     auto dryEnergy = 0.0;
     auto wetEnergy = 0.0;
     auto sampleCount = uint64_t { 0 };
+    // Each amplitude gets a fresh kernel, while the fixed-seed generator keeps
+    // the overall reference deterministic across parameter recalculations.
     for (const auto amplitude : rmsReferenceAmplitudes)
     {
         PkDistDspTargets targets;
@@ -666,6 +833,8 @@ double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
         auto runBlock = [&] (bool measure, double& drySum, double& wetSum,
                              double& drySquares, double& wetSquares)
         {
+            // xorshift produces repeatable broadband input; retain dry samples
+            // because kernel.process() replaces the buffer with complete wet output.
             for (auto i = 0; i < blockSize; ++i)
             {
                 randomState ^= randomState << 13;
@@ -691,6 +860,7 @@ double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
             }
         };
 
+        // Advance state through the startup transient without counting it.
         auto unusedDrySum = 0.0;
         auto unusedWetSum = 0.0;
         auto unusedDrySquares = 0.0;
@@ -706,6 +876,8 @@ double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
         for (size_t block = 0; block < captureBlocks; ++block)
             runBlock (true, groupDrySum, groupWetSum, groupDrySquares, groupWetSquares);
 
+        // Remove each capture's DC mean before summing energy, then combine the
+        // four amplitude groups into one dry/wet RMS ratio.
         constexpr auto groupSamples = static_cast<double> (rmsReferenceSamplesPerAmplitude);
         dryEnergy += std::max (0.0, groupDrySquares - groupDrySum * groupDrySum / groupSamples);
         wetEnergy += std::max (0.0, groupWetSquares - groupWetSum * groupWetSum / groupSamples);
@@ -721,6 +893,8 @@ double calculateCompleteWetRmsGain (const PreparedTransferCurve& preparedCurve,
         return 1.0;
     }
 
+    // Convert the RMS ratio to dB, clamp requested correction, and return linear
+    // gain. The caller may retain the unclamped dB value for diagnostics.
     const auto safeWetRms = std::max (wetRms, std::numeric_limits<double>::min());
     const auto gainDb = 20.0 * (std::log10 (dryRms) - std::log10 (safeWetRms));
     if (! std::isfinite (gainDb))

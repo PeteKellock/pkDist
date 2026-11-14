@@ -10,210 +10,228 @@
 #include <stdexcept>
 #include <thread>
 
+// ======================================================================================================
+// Checks the shared sinusoid DSP calculations and their use by live processing, normalization, and graph
+// response generation. The tests drive the real processor/kernel interfaces with deterministic settings.
+// ======================================================================================================
+
 namespace
 {
-constexpr double sampleRate = 48000.0;
-constexpr int blockSize = 256;
-constexpr size_t pointCount = 513;
-constexpr size_t samplesPerCycle = 256;
+    // ======================================================================================================
+    // Helpers configure parameters, render cycles, measure waveform changes, and wait for worker snapshots.
+    // ======================================================================================================
+    constexpr double sampleRate = 48000.0;
+    constexpr int blockSize = 256;
+    constexpr size_t pointCount = 513;
+    constexpr size_t samplesPerCycle = 256;
 
-size_t warmupSamplesFor (double attackMilliseconds, double releaseMilliseconds)
-{
-    constexpr auto pi = 3.14159265358979323846;
-    constexpr auto dcCutoffHz = 5.0;
-    constexpr auto parameterAndGainSmoothingSeconds = 0.02;
-    constexpr auto settlingTimeConstants = 20.0;
-    const auto slowestTimeConstant = std::max ({
-        1.0 / (2.0 * pi * dcCutoffHz), attackMilliseconds * 0.001,
-        releaseMilliseconds * 0.001, parameterAndGainSmoothingSeconds });
-    const auto settlingSamples = settlingTimeConstants * slowestTimeConstant * sampleRate;
-    return static_cast<size_t> (std::ceil (settlingSamples / samplesPerCycle)) * samplesPerCycle;
-}
-
-struct WaveformStats
-{
-    double mean = 0.0;
-    double minimum = 0.0;
-    double maximum = 0.0;
-    double meanCycleDifference = 0.0;
-    double maxCycleDifference = 0.0;
-};
-
-WaveformStats getWaveformStats (const std::array<float, pointCount>& waveform)
-{
-    auto stats = WaveformStats {};
-    stats.minimum = std::numeric_limits<double>::infinity();
-    stats.maximum = -std::numeric_limits<double>::infinity();
-    for (size_t i = 0; i < 2 * samplesPerCycle; ++i)
+    size_t warmupSamplesFor (double attackMilliseconds, double releaseMilliseconds)
     {
-        const auto value = static_cast<double> (waveform[i]);
-        stats.mean += value;
-        stats.minimum = std::min (stats.minimum, value);
-        stats.maximum = std::max (stats.maximum, value);
+        constexpr auto pi = 3.14159265358979323846;
+        constexpr auto dcCutoffHz = 5.0;
+        constexpr auto parameterAndGainSmoothingSeconds = 0.02;
+        constexpr auto settlingTimeConstants = 20.0;
+        const auto slowestTimeConstant = std::max ({
+            1.0 / (2.0 * pi * dcCutoffHz), attackMilliseconds * 0.001,
+            releaseMilliseconds * 0.001, parameterAndGainSmoothingSeconds });
+        const auto settlingSamples = settlingTimeConstants * slowestTimeConstant * sampleRate;
+        return static_cast<size_t> (std::ceil (settlingSamples / samplesPerCycle)) * samplesPerCycle;
     }
-    for (size_t i = 0; i < samplesPerCycle; ++i)
+
+    struct WaveformStats
     {
-        const auto difference = std::abs (static_cast<double> (waveform[i])
-            - static_cast<double> (waveform[i + samplesPerCycle]));
-        stats.meanCycleDifference += difference;
-        stats.maxCycleDifference = std::max (stats.maxCycleDifference, difference);
-    }
-    stats.mean /= static_cast<double> (2 * samplesPerCycle);
-    stats.meanCycleDifference /= static_cast<double> (samplesPerCycle);
-    return stats;
-}
+        double mean = 0.0;
+        double minimum = 0.0;
+        double maximum = 0.0;
+        double meanCycleDifference = 0.0;
+        double maxCycleDifference = 0.0;
+    };
 
-void setFloatParameter (PkDistAudioProcessor& processor, const char* parameterID, float value)
-{
-    auto* parameter = processor.parameters.getParameter (parameterID);
-    parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
-}
-
-void setBoolParameter (PkDistAudioProcessor& processor, const char* parameterID, bool value)
-{
-    processor.parameters.getParameter (parameterID)->setValueNotifyingHost (value ? 1.0f : 0.0f);
-}
-
-void configureParameters (PkDistAudioProcessor& processor, bool oversampling)
-{
-    setFloatParameter (processor, "a2", 0.43f);
-    setFloatParameter (processor, "a3", -0.27f);
-    setFloatParameter (processor, "a5", 0.18f);
-    setFloatParameter (processor, "depth", 0.35f);
-    setFloatParameter (processor, "frequency", 3.25f);
-    setFloatParameter (processor, "phase", 37.0f);
-    setFloatParameter (processor, "clipAmount", 0.22f);
-    setFloatParameter (processor, "threshold", 0.31f);
-    setFloatParameter (processor, "filterCutoffHz", 1800.0f);
-    setFloatParameter (processor, "filterSlope", 36.0f);
-    setFloatParameter (processor, "singleCurve", 5.0f);
-    setFloatParameter (processor, "splitCurve", -3.0f);
-    setFloatParameter (processor, "upperHalfReversal", 0.23f);
-    setFloatParameter (processor, "lowerHalfReversal", 0.71f);
-    setFloatParameter (processor, "expLogMix", 0.46f);
-    setFloatParameter (processor, "linearPosition", 0.36f);
-    setFloatParameter (processor, "linearDeviation", 0.37f);
-    setFloatParameter (processor, "amount", 0.68f);
-    setFloatParameter (processor, "levelIndependence", 0.8f);
-    setBoolParameter (processor, "removeDc", true);
-    setBoolParameter (processor, "rmsNormalize", true);
-    setBoolParameter (processor, "normalizeTC", true);
-    setBoolParameter (processor, "normalizeEveryStage", true);
-    setBoolParameter (processor, "oversampling4x", oversampling);
-    auto order = defaultTransferCurveStageOrder;
-    parseTransferCurveStageOrder ("CSPELF", order);
-    processor.setTransferCurveStageOrder (order);
-    processor.setActiveStage (static_cast<size_t> (TransferCurveStage::sinusoid), false);
-    processor.setActiveStage (static_cast<size_t> (TransferCurveStage::filterLowPass), true);
-}
-
-std::array<float, pointCount> renderLive (bool oversampling)
-{
-    PkDistAudioProcessor processor;
-    configureParameters (processor, oversampling);
-    processor.prepareToPlay (sampleRate, blockSize);
-
-    int64_t inputOffset = 0;
-    auto triggerBuffer = juce::AudioBuffer<float> (2, blockSize);
-    juce::MidiBuffer triggerMidi;
-    processor.processBlock (triggerBuffer, triggerMidi);
-    const auto expectedPrepared = prepareTransferCurve (processor.getTransferCurveParameters());
-    CompansionParameters expectedCompansion;
-    expectedCompansion.levelIndependence = processor.parameters.getRawParameterValue (
-        "levelIndependence")->load();
-    expectedCompansion.attackMilliseconds = processor.parameters.getRawParameterValue (
-        "compansionAttackMs")->load();
-    expectedCompansion.releaseMilliseconds = processor.parameters.getRawParameterValue (
-        "compansionReleaseMs")->load();
-    const auto expectedGain = calculateCompleteWetRmsGain (expectedPrepared,
-        expectedCompansion, sampleRate, oversampling,
-        processor.parameters.getRawParameterValue ("removeDc")->load());
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (2);
-    while (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5
-           && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for (std::chrono::milliseconds (1));
-    if (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5)
-        throw std::runtime_error ("Timed out waiting for live normalization result");
-
-    processor.prepareToPlay (sampleRate, blockSize);
-    const auto twoPi = 2.0 * std::acos (-1.0);
-    constexpr auto attackMilliseconds = 5.0;
-    constexpr auto releaseMilliseconds = 150.0;
-    const auto warmupSamples = warmupSamplesFor (attackMilliseconds, releaseMilliseconds);
-    std::array<float, pointCount> result {};
-
-    while (static_cast<size_t> (inputOffset) < warmupSamples + pointCount)
+    WaveformStats getWaveformStats (const std::array<float, pointCount>& waveform)
     {
-        juce::AudioBuffer<float> buffer (2, blockSize);
-        for (int sample = 0; sample < blockSize; ++sample)
+        auto stats = WaveformStats {};
+        stats.minimum = std::numeric_limits<double>::infinity();
+        stats.maximum = -std::numeric_limits<double>::infinity();
+        for (size_t i = 0; i < 2 * samplesPerCycle; ++i)
         {
-            const auto index = inputOffset + sample;
-            const auto wave = static_cast<float> (std::sin (
-                twoPi * static_cast<double> (index) / samplesPerCycle));
-            buffer.setSample (0, sample, wave);
-            buffer.setSample (1, sample, wave);
+            const auto value = static_cast<double> (waveform[i]);
+            stats.mean += value;
+            stats.minimum = std::min (stats.minimum, value);
+            stats.maximum = std::max (stats.maximum, value);
         }
-        juce::MidiBuffer midi;
-        processor.processBlock (buffer, midi);
-        for (int sample = 0; sample < blockSize; ++sample)
+        for (size_t i = 0; i < samplesPerCycle; ++i)
         {
-            const auto index = static_cast<size_t> (inputOffset + sample);
-            if (index >= warmupSamples && index < warmupSamples + pointCount)
-                result[index - warmupSamples] = buffer.getSample (0, sample);
+            const auto difference = std::abs (static_cast<double> (waveform[i])
+                - static_cast<double> (waveform[i + samplesPerCycle]));
+            stats.meanCycleDifference += difference;
+            stats.maxCycleDifference = std::max (stats.maxCycleDifference, difference);
         }
-        inputOffset += blockSize;
+        stats.mean /= static_cast<double> (2 * samplesPerCycle);
+        stats.meanCycleDifference /= static_cast<double> (samplesPerCycle);
+        return stats;
     }
-    return result;
-}
 
-SineResponseResult requestResponse (SineResponseWorker& worker,
-                                     const SineResponseRequest& request)
-{
-    worker.submit (request);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (5);
-    while (std::chrono::steady_clock::now() < deadline)
+    void setFloatParameter (PkDistAudioProcessor& processor, const char* parameterID, float value)
     {
-        SineResponseResult result;
-        if (worker.takeLatestResult (result) && result.generation == request.generation)
-            return result;
-        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        auto* parameter = processor.parameters.getParameter (parameterID);
+        parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
     }
-    throw std::runtime_error ("Timed out waiting for sine response render");
-}
 
-bool nearWaveform (const std::array<float, pointCount>& a,
-                   const std::array<float, pointCount>& b, float tolerance)
-{
-    auto maxError = 0.0f;
-    size_t maxIndex = 0;
-    for (size_t i = 0; i < pointCount; ++i)
+    void setBoolParameter (PkDistAudioProcessor& processor, const char* parameterID, bool value)
     {
-        const auto error = std::abs (a[i] - b[i]);
-        if (error > maxError)
+        processor.parameters.getParameter (parameterID)->setValueNotifyingHost (value ? 1.0f : 0.0f);
+    }
+
+    void configureParameters (PkDistAudioProcessor& processor, bool oversampling)
+    {
+        setFloatParameter (processor, "a2", 0.43f);
+        setFloatParameter (processor, "a3", -0.27f);
+        setFloatParameter (processor, "a5", 0.18f);
+        setFloatParameter (processor, "depth", 0.35f);
+        setFloatParameter (processor, "frequency", 3.25f);
+        setFloatParameter (processor, "phase", 37.0f);
+        setFloatParameter (processor, "clipAmount", 0.22f);
+        setFloatParameter (processor, "threshold", 0.31f);
+        setFloatParameter (processor, "filterCutoffHz", 1800.0f);
+        setFloatParameter (processor, "filterSlope", 36.0f);
+        setFloatParameter (processor, "singleCurve", 5.0f);
+        setFloatParameter (processor, "splitCurve", -3.0f);
+        setFloatParameter (processor, "upperHalfReversal", 0.23f);
+        setFloatParameter (processor, "lowerHalfReversal", 0.71f);
+        setFloatParameter (processor, "expLogMix", 0.46f);
+        setFloatParameter (processor, "linearPosition", 0.36f);
+        setFloatParameter (processor, "linearDeviation", 0.37f);
+        setFloatParameter (processor, "amount", 0.68f);
+        setFloatParameter (processor, "levelIndependence", 0.8f);
+        setBoolParameter (processor, "removeDc", true);
+        setBoolParameter (processor, "rmsNormalize", true);
+        setBoolParameter (processor, "normalizeTC", true);
+        setBoolParameter (processor, "normalizeEveryStage", true);
+        setBoolParameter (processor, "oversampling4x", oversampling);
+        auto order = defaultTransferCurveStageOrder;
+        parseTransferCurveStageOrder ("CSPELF", order);
+        processor.setTransferCurveStageOrder (order);
+        processor.setActiveStage (static_cast<size_t> (TransferCurveStage::sinusoid), false);
+        processor.setActiveStage (static_cast<size_t> (TransferCurveStage::filterLowPass), true);
+    }
+
+    std::array<float, pointCount> renderLive (bool oversampling)
+    {
+        // Wait for live normalization to match an independent calculation, then
+        // prepare again so capture starts with fresh filter/envelope state.
+        PkDistAudioProcessor processor;
+        configureParameters (processor, oversampling);
+        processor.prepareToPlay (sampleRate, blockSize);
+
+        int64_t inputOffset = 0;
+        auto triggerBuffer = juce::AudioBuffer<float> (2, blockSize);
+        juce::MidiBuffer triggerMidi;
+        processor.processBlock (triggerBuffer, triggerMidi);
+        const auto expectedPrepared = prepareTransferCurve (processor.getTransferCurveParameters());
+        CompansionParameters expectedCompansion;
+        expectedCompansion.levelIndependence = processor.parameters.getRawParameterValue (
+            "levelIndependence")->load();
+        expectedCompansion.attackMilliseconds = processor.parameters.getRawParameterValue (
+            "compansionAttackMs")->load();
+        expectedCompansion.releaseMilliseconds = processor.parameters.getRawParameterValue (
+            "compansionReleaseMs")->load();
+        const auto expectedGain = calculateCompleteWetRmsGain (expectedPrepared,
+            expectedCompansion, sampleRate, oversampling,
+            processor.parameters.getRawParameterValue ("removeDc")->load());
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (2);
+        while (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5
+               && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        if (std::abs (static_cast<double> (processor.getNormalizationGain()) - expectedGain) > 1.0e-5)
+            throw std::runtime_error ("Timed out waiting for live normalization result");
+
+        processor.prepareToPlay (sampleRate, blockSize);
+        const auto twoPi = 2.0 * std::acos (-1.0);
+        constexpr auto attackMilliseconds = 5.0;
+        constexpr auto releaseMilliseconds = 150.0;
+        const auto warmupSamples = warmupSamplesFor (attackMilliseconds, releaseMilliseconds);
+        std::array<float, pointCount> result {};
+
+        // Discard the startup transient and retain exactly the graph's samples;
+        // input phase advances continuously through fixed-size host blocks.
+        while (static_cast<size_t> (inputOffset) < warmupSamples + pointCount)
         {
-            maxError = error;
-            maxIndex = i;
+            juce::AudioBuffer<float> buffer (2, blockSize);
+            for (int sample = 0; sample < blockSize; ++sample)
+            {
+                const auto index = inputOffset + sample;
+                const auto wave = static_cast<float> (std::sin (
+                    twoPi * static_cast<double> (index) / samplesPerCycle));
+                buffer.setSample (0, sample, wave);
+                buffer.setSample (1, sample, wave);
+            }
+            juce::MidiBuffer midi;
+            processor.processBlock (buffer, midi);
+            for (int sample = 0; sample < blockSize; ++sample)
+            {
+                const auto index = static_cast<size_t> (inputOffset + sample);
+                if (index >= warmupSamples && index < warmupSamples + pointCount)
+                    result[index - warmupSamples] = buffer.getSample (0, sample);
+            }
+            inputOffset += blockSize;
         }
+        return result;
     }
-    std::cout << "Live/kernel graph max waveform error: " << maxError
-              << " at " << maxIndex << " (" << a[maxIndex] << " vs " << b[maxIndex] << ")\n";
-    return maxError <= tolerance;
-}
 
-float waveformDifference (const std::array<float, pointCount>& a,
-                          const std::array<float, pointCount>& b)
-{
-    auto maxDifference = 0.0f;
-    for (size_t i = 0; i < pointCount; ++i)
-        maxDifference = juce::jmax (maxDifference, std::abs (a[i] - b[i]));
-    return maxDifference;
-}
-}
+    SineResponseResult requestResponse (SineResponseWorker& worker,
+                                         const SineResponseRequest& request)
+    {
+        worker.submit (request);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (5);
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            SineResponseResult result;
+            if (worker.takeLatestResult (result) && result.generation == request.generation)
+                return result;
+            std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        }
+        throw std::runtime_error ("Timed out waiting for sine response render");
+    }
 
+    bool nearWaveform (const std::array<float, pointCount>& a,
+                       const std::array<float, pointCount>& b, float tolerance)
+    {
+        auto maxError = 0.0f;
+        size_t maxIndex = 0;
+        for (size_t i = 0; i < pointCount; ++i)
+        {
+            const auto error = std::abs (a[i] - b[i]);
+            if (error > maxError)
+            {
+                maxError = error;
+                maxIndex = i;
+            }
+        }
+        std::cout << "Live/kernel graph max waveform error: " << maxError
+                  << " at " << maxIndex << " (" << a[maxIndex] << " vs " << b[maxIndex] << ")\n";
+        return maxError <= tolerance;
+    }
+
+    float waveformDifference (const std::array<float, pointCount>& a,
+                              const std::array<float, pointCount>& b)
+    {
+        auto maxDifference = 0.0f;
+        for (size_t i = 0; i < pointCount; ++i)
+            maxDifference = juce::jmax (maxDifference, std::abs (a[i] - b[i]));
+        return maxDifference;
+    }
+} // namespace
+
+// ======================================================================================================
+// Runs sinusoid scaling, zero-setting equivalence, response, and normalization consistency checks.
+// ======================================================================================================
 int main()
 {
     try
     {
+        // --- Compare the graph renderer with fresh live-kernel renders. ---
+        // Each request carries a prepared value snapshot so the graph worker
+        // and live processor can be evaluated from matching settings.
         SineResponseRequest offRequest;
         offRequest.generation = 1;
         offRequest.sampleRate = sampleRate;
@@ -285,6 +303,9 @@ int main()
             return 3;
         }
 
+        // --- Exercise long settling times and realistic editor settings. ---
+        // The graph must discard startup transients from the 5 Hz DC blocker,
+        // low-pass state, compansion envelope, and parameter smoothing.
         auto screenshotRequest = offRequest;
         screenshotRequest.generation = 6;
         auto& screenshotCurve = screenshotRequest.preparedCurve.parameters;
@@ -345,6 +366,8 @@ int main()
             return 7;
         }
 
+        // Repeat with a random Linear curve and the reported host settings to
+        // catch state-dependent offsets or a waveform that changes per cycle.
         auto reportedScreenshotRequest = screenshotRequest;
         reportedScreenshotRequest.generation = 10;
         auto& reportedCurve = reportedScreenshotRequest.preparedCurve.parameters;
@@ -396,6 +419,8 @@ int main()
             return 9;
         }
 
+        // A slow request can still be rendering when controls change. The
+        // generation check requires the newest request to win publication.
         auto inFlightMaximumRelease = maximumReleaseRequest;
         inFlightMaximumRelease.generation = 8;
         workerOn.submit (inFlightMaximumRelease);
@@ -415,6 +440,8 @@ int main()
         std::cout << "Latest Sine Response after a maximum-release render: "
                   << changeTime << " ms\n";
 
+        // Two queued requests before the worker wakes should coalesce to the
+        // latest generation, rather than publishing the obsolete oversampling-off plot.
         auto rapidOff = offRequest;
         rapidOff.generation = 4;
         auto rapidOn = onRequest;

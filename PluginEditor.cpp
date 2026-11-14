@@ -8,234 +8,262 @@
 #include <cstring>
 #include <numeric>
 
+// ======================================================================================================
+// PluginEditor.cpp implements the controls and graphs shown by the host. JUCE owns the editor while it is
+// open; its attachments keep controls synchronized with the processor's APVTS, and its callbacks pass
+// user edits into the processor without putting UI work on the audio thread.
+// ======================================================================================================
+
 namespace
 {
-juce::ApplicationProperties& getPresetApplicationProperties()
-{
-    static juce::ApplicationProperties properties;
-    static const auto initialized = [] (juce::ApplicationProperties& appProperties)
+    // ======================================================================================================
+    // These private helpers provide preset-folder persistence, parameter display metadata, and editable
+    // readout parsing. They are used only by this editor translation unit.
+    // ======================================================================================================
+    juce::ApplicationProperties& getPresetApplicationProperties()
     {
-        juce::PropertiesFile::Options options;
-        options.applicationName = "pkDist";
-        options.folderName = "pkDist";
-        options.filenameSuffix = "settings";
-        options.osxLibrarySubFolder = "Preferences";
-        options.storageFormat = juce::PropertiesFile::storeAsXML;
-        options.commonToAllUsers = false;
-        appProperties.setStorageParameters (options);
-        return true;
-    } (properties);
-    juce::ignoreUnused (initialized);
-    return properties;
-}
-
-juce::File getPresetDialogFolder()
-{
-    auto* settings = getPresetApplicationProperties().getUserSettings();
-    const auto remembered = juce::File (settings->getValue ("lastPresetFolder"));
-    if (remembered.isDirectory()) return remembered;
-    return juce::File::getSpecialLocation (juce::File::userHomeDirectory)
-        .getChildFile ("Desktop");
-}
-
-void rememberPresetDialogFolder (const juce::File& folder)
-{
-    auto* settings = getPresetApplicationProperties().getUserSettings();
-    settings->setValue ("lastPresetFolder", folder.getFullPathName());
-    settings->saveIfNeeded();
-}
-
-constexpr float uiScale = 0.6f;
-constexpr int readoutTextInset = 2;
-int ui (int value) { return juce::roundToInt (static_cast<float> (value) * uiScale); }
-float ui (float value) { return value * uiScale; }
-float uiFont (float value) { return std::max (8.0f, ui (value)); }
-int pluginOnToggleWidth()
-{
-    const juce::Font font (juce::FontOptions (uiFont (20.0f)));
-    const auto labelWidth = juce::roundToInt (
-        juce::GlyphArrangement::getStringWidth (font, "Plugin On"));
-    const auto switchWidth = std::max (32, ui (48));
-    return labelWidth + 7 + switchWidth + 2 * ui (2);
-}
-
-constexpr std::array<const char*, 19> parameterIDs
-    { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase",
-      "sinusoidDepthScaling", "sinusoidFreqScaling", "singleCurve", "splitCurve",
-      "upperHalfReversal", "lowerHalfReversal", "expLogMix", "clipAmount", "threshold",
-      "filterCutoffHz", "filterSlope" };
-constexpr std::array<const char*, 19> parameterNames
-    { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order", "Depth",
-      "# of Cycles", "Phase", "Depth Scaling", "Freq Scaling", "Single Curve",
-      "Split Curve", "Upper Half Reversal", "Lower Half Reversal", "Exp/Log",
-      "Clip Amount", "Clip Threshold", "Cutoff", "Slope" };
-constexpr std::array<float, 19> parameterMinimums
-    { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 0.0f, 0.1f, 0.0f, -1.0f, -1.0f,
-      -20.0f, -20.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 20.0f, 6.0f };
-constexpr std::array<float, 19> parameterMaximums
-    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 100.0f, 180.0f, 1.0f, 1.0f,
-      20.0f, 20.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 20000.0f, 48.0f };
-constexpr std::array<float, 19> parameterSteps
-    { 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.0f, 1.0f, 0.01f, 0.01f,
-      0.05f, 0.05f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.0f, 6.0f };
-constexpr std::array<float, 19> parameterDefaults
-    { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.0f,
-      0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 20000.0f, 6.0f };
-constexpr std::array<const char*, 4> linearParameterIDs
-    { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
-constexpr std::array<const char*, 4> linearParameterNames
-    { "Position", "Deviation", "# of Segments", "Max Deviation" };
-constexpr std::array<float, 4> linearParameterMinimums { 0.001f, -1.0f, 3.0f, 0.0f };
-constexpr std::array<float, 4> linearParameterMaximums { 0.999f, 1.0f, 8.0f, 1.0f };
-constexpr std::array<float, 4> linearParameterSteps { 0.001f, 0.001f, 1.0f, 0.001f };
-constexpr std::array<float, 4> linearParameterDefaults { 0.5f, 0.0f, 3.0f, 0.0f };
-constexpr std::array<const char*, 3> compansionParameterIDs
-    { "levelIndependence", "compansionAttackMs", "compansionReleaseMs" };
-constexpr std::array<const char*, 3> compansionParameterNames
-    { "Compansion Ratio", "Attack", "Release" };
-
-bool sameParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
-{
-    const auto sameFloat = [] (double left, double right)
-    {
-        return std::memcmp (&left, &right, sizeof (double)) == 0;
-    };
-
-    return sameFloat (a.a1, b.a1) && sameFloat (a.a2, b.a2) && sameFloat (a.a3, b.a3)
-        && sameFloat (a.a4, b.a4) && sameFloat (a.a5, b.a5)
-        && sameFloat (a.depth, b.depth) && sameFloat (a.frequency, b.frequency)
-        && sameFloat (a.phaseDegrees, b.phaseDegrees)
-        && sameFloat (a.sinusoidDepthScaling, b.sinusoidDepthScaling)
-        && sameFloat (a.sinusoidFrequencyScaling, b.sinusoidFrequencyScaling)
-        && sameFloat (a.clippingAmount, b.clippingAmount)
-        && sameFloat (a.threshold, b.threshold)
-        && sameFloat (a.singleCurve, b.singleCurve)
-        && sameFloat (a.splitCurve, b.splitCurve)
-        && sameFloat (a.upperHalfReversal, b.upperHalfReversal)
-        && sameFloat (a.lowerHalfReversal, b.lowerHalfReversal)
-        && sameFloat (a.expLogMix, b.expLogMix)
-        && sameFloat (a.filterCutoffHz, b.filterCutoffHz)
-        && a.filterSlopeDbPerOctave == b.filterSlopeDbPerOctave
-        && a.linearMode == b.linearMode
-        && sameFloat (a.linearPosition, b.linearPosition)
-        && sameFloat (a.linearDeviation, b.linearDeviation)
-        && a.linearSegments == b.linearSegments
-        && sameFloat (a.linearMaxDeviation, b.linearMaxDeviation)
-        && a.linearRandomFractions == b.linearRandomFractions
-        && a.stageOrder == b.stageOrder
-        && a.activeStages == b.activeStages
-        && a.rmsNormalize == b.rmsNormalize
-        && a.normalizeTC == b.normalizeTC
-        && a.normalizeEveryStage == b.normalizeEveryStage;
-}
-
-bool sameFloat (float a, float b)
-{
-    return std::memcmp (&a, &b, sizeof (float)) == 0;
-}
-
-bool sameDouble (double a, double b)
-{
-    return std::memcmp (&a, &b, sizeof (double)) == 0;
-}
-
-bool parseDisplayedValue (juce::String text, bool isPercent, double& value)
-{
-    text = text.trim();
-    if (isPercent)
-    {
-        const auto lowerText = text.toLowerCase();
-        if (lowerText.endsWith ("log") || lowerText.endsWith ("exp"))
-            text = text.substring (0, text.length() - 3).trim();
-        if (text.endsWith ("%"))
-            text = text.dropLastCharacters (1).trim();
-    }
-
-    const auto input = text.toStdString();
-    const auto* start = input.c_str();
-    char* end = nullptr;
-    const auto parsed = std::strtod (start, &end);
-    if (end == start || ! std::isfinite (parsed))
-        return false;
-
-    while (*end != '\0' && std::isspace (static_cast<unsigned char> (*end)))
-        ++end;
-    if (*end != '\0')
-        return false;
-
-    value = isPercent ? parsed / 100.0 : parsed;
-    return std::isfinite (value);
-}
-
-juce::String formatFilterCutoff (double cutoffHz)
-{
-    return cutoffHz >= 1000.0
-        ? juce::String (cutoffHz / 1000.0, 1) + " kHz"
-        : juce::String (juce::roundToInt (cutoffHz)) + " Hz";
-}
-
-bool parseFilterCutoff (juce::String text, double& value)
-{
-    text = text.trim().toLowerCase();
-    auto multiplier = 1.0;
-    if (text.endsWith ("khz"))
-    {
-        text = text.dropLastCharacters (3).trim();
-        multiplier = 1000.0;
-    }
-    else if (text.endsWith ("hz"))
-        text = text.dropLastCharacters (2).trim();
-    if (! parseDisplayedValue (text, false, value))
-        return false;
-    value *= multiplier;
-    return std::isfinite (value);
-}
-
-bool parseFilterSlope (juce::String text, double& value)
-{
-    text = text.trim();
-    if (text.toLowerCase().endsWith ("db/oct"))
-        text = text.dropLastCharacters (6).trim();
-    return parseDisplayedValue (text, false, value);
-}
-
-juce::String formatCompansionRatio (double levelIndependence)
-{
-    const auto sliderValue = std::clamp (levelIndependence, 0.0, 1.0);
-    if (sliderValue <= 0.0)
-        return "1:1";
-    if (sliderValue >= 1.0)
-        return "32:1";
-
-    auto ratioText = juce::String (compansionRatioFromSlider (sliderValue), 2);
-    while (ratioText.endsWith ("0"))
-        ratioText = ratioText.dropLastCharacters (1);
-    if (ratioText.endsWith ("."))
-        ratioText = ratioText.dropLastCharacters (1);
-    return ratioText + ":1";
-}
-
-void makeValueLabelEditable (EditableValueLabel& label, juce::Slider& slider,
-                             bool isPercent, std::function<void()> refreshDisplay)
-{
-    label.setEditable (true, false, false);
-    label.onCommit = [&slider, isPercent, refreshDisplay] (const juce::String& text)
-    {
-        double enteredValue = 0.0;
-        if (! parseDisplayedValue (text, isPercent, enteredValue))
+        static juce::ApplicationProperties properties;
+        static const auto initialized = [] (juce::ApplicationProperties& appProperties)
         {
-            refreshDisplay();
-            return;
+            juce::PropertiesFile::Options options;
+            options.applicationName = "pkDist";
+            options.folderName = "pkDist";
+            options.filenameSuffix = "settings";
+            options.osxLibrarySubFolder = "Preferences";
+            options.storageFormat = juce::PropertiesFile::storeAsXML;
+            options.commonToAllUsers = false;
+            appProperties.setStorageParameters (options);
+            return true;
+        } (properties);
+        juce::ignoreUnused (initialized);
+        return properties;
+    }
+
+    juce::File getPresetDialogFolder()
+    {
+        // Reuse the last successful folder when it still exists; otherwise
+        // start from the user's Desktop without rewriting the stored setting.
+        auto* settings = getPresetApplicationProperties().getUserSettings();
+        const auto remembered = juce::File (settings->getValue ("lastPresetFolder"));
+        if (remembered.isDirectory()) return remembered;
+        return juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+            .getChildFile ("Desktop");
+    }
+
+    void rememberPresetDialogFolder (const juce::File& folder)
+    {
+        auto* settings = getPresetApplicationProperties().getUserSettings();
+        settings->setValue ("lastPresetFolder", folder.getFullPathName());
+        settings->saveIfNeeded();
+    }
+
+    constexpr float uiScale = 0.6f;
+    constexpr int readoutTextInset = 2;
+    int ui (int value) { return juce::roundToInt (static_cast<float> (value) * uiScale); }
+    float ui (float value) { return value * uiScale; }
+    float uiFont (float value) { return std::max (8.0f, ui (value)); }
+    int pluginOnToggleWidth()
+    {
+        const juce::Font font (juce::FontOptions (uiFont (20.0f)));
+        const auto labelWidth = juce::roundToInt (
+            juce::GlyphArrangement::getStringWidth (font, "Plugin On"));
+        const auto switchWidth = std::max (32, ui (48));
+        return labelWidth + 7 + switchWidth + 2 * ui (2);
+    }
+
+    // Parameter display metadata is indexed with the editor's slider arrays.
+    // IDs bind to APVTS, while names/ranges/steps/defaults control presentation.
+    constexpr std::array<const char*, 19> parameterIDs
+        { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase",
+          "sinusoidDepthScaling", "sinusoidFreqScaling", "singleCurve", "splitCurve",
+          "upperHalfReversal", "lowerHalfReversal", "expLogMix", "clipAmount", "threshold",
+          "filterCutoffHz", "filterSlope" };
+    constexpr std::array<const char*, 19> parameterNames
+        { "1st Order", "2nd Order", "3rd Order", "4th Order", "5th Order", "Depth",
+          "# of Cycles", "Phase", "Depth Scaling", "Freq Scaling", "Single Curve",
+          "Split Curve", "Upper Half Reversal", "Lower Half Reversal", "Exp/Log",
+          "Clip Amount", "Clip Threshold", "Cutoff", "Slope" };
+    constexpr std::array<float, 19> parameterMinimums
+        { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 0.0f, 0.1f, 0.0f, -1.0f, -1.0f,
+          -20.0f, -20.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 20.0f, 6.0f };
+    constexpr std::array<float, 19> parameterMaximums
+        { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 100.0f, 180.0f, 1.0f, 1.0f,
+          20.0f, 20.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 20000.0f, 48.0f };
+    constexpr std::array<float, 19> parameterSteps
+        { 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.0f, 1.0f, 0.01f, 0.01f,
+          0.05f, 0.05f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.0f, 6.0f };
+    constexpr std::array<float, 19> parameterDefaults
+        { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 0.0f,
+          0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 20000.0f, 6.0f };
+    constexpr std::array<const char*, 4> linearParameterIDs
+        { "linearPosition", "linearDeviation", "linearSegments", "linearMaxDeviation" };
+    constexpr std::array<const char*, 4> linearParameterNames
+        { "Position", "Deviation", "# of Segments", "Max Deviation" };
+    constexpr std::array<float, 4> linearParameterMinimums { 0.001f, -1.0f, 3.0f, 0.0f };
+    constexpr std::array<float, 4> linearParameterMaximums { 0.999f, 1.0f, 8.0f, 1.0f };
+    constexpr std::array<float, 4> linearParameterSteps { 0.001f, 0.001f, 1.0f, 0.001f };
+    constexpr std::array<float, 4> linearParameterDefaults { 0.5f, 0.0f, 3.0f, 0.0f };
+    constexpr std::array<const char*, 3> compansionParameterIDs
+        { "levelIndependence", "compansionAttackMs", "compansionReleaseMs" };
+    constexpr std::array<const char*, 3> compansionParameterNames
+        { "Compansion Ratio", "Attack", "Release" };
+
+    bool sameParameters (const TransferCurveParameters& a, const TransferCurveParameters& b)
+    {
+        const auto sameFloat = [] (double left, double right)
+        {
+            // Byte comparison treats exact snapshot identity as a bit-level
+            // condition, including signed zero and tiny host-float residues.
+            return std::memcmp (&left, &right, sizeof (double)) == 0;
+        };
+
+        return sameFloat (a.a1, b.a1) && sameFloat (a.a2, b.a2) && sameFloat (a.a3, b.a3)
+            && sameFloat (a.a4, b.a4) && sameFloat (a.a5, b.a5)
+            && sameFloat (a.depth, b.depth) && sameFloat (a.frequency, b.frequency)
+            && sameFloat (a.phaseDegrees, b.phaseDegrees)
+            && sameFloat (a.sinusoidDepthScaling, b.sinusoidDepthScaling)
+            && sameFloat (a.sinusoidFrequencyScaling, b.sinusoidFrequencyScaling)
+            && sameFloat (a.clippingAmount, b.clippingAmount)
+            && sameFloat (a.threshold, b.threshold)
+            && sameFloat (a.singleCurve, b.singleCurve)
+            && sameFloat (a.splitCurve, b.splitCurve)
+            && sameFloat (a.upperHalfReversal, b.upperHalfReversal)
+            && sameFloat (a.lowerHalfReversal, b.lowerHalfReversal)
+            && sameFloat (a.expLogMix, b.expLogMix)
+            && sameFloat (a.filterCutoffHz, b.filterCutoffHz)
+            && a.filterSlopeDbPerOctave == b.filterSlopeDbPerOctave
+            && a.linearMode == b.linearMode
+            && sameFloat (a.linearPosition, b.linearPosition)
+            && sameFloat (a.linearDeviation, b.linearDeviation)
+            && a.linearSegments == b.linearSegments
+            && sameFloat (a.linearMaxDeviation, b.linearMaxDeviation)
+            && a.linearRandomFractions == b.linearRandomFractions
+            && a.stageOrder == b.stageOrder
+            && a.activeStages == b.activeStages
+            && a.rmsNormalize == b.rmsNormalize
+            && a.normalizeTC == b.normalizeTC
+            && a.normalizeEveryStage == b.normalizeEveryStage;
+    }
+
+    bool sameFloat (float a, float b)
+    {
+        return std::memcmp (&a, &b, sizeof (float)) == 0;
+    }
+
+    bool sameDouble (double a, double b)
+    {
+        return std::memcmp (&a, &b, sizeof (double)) == 0;
+    }
+
+    bool parseDisplayedValue (juce::String text, bool isPercent, double& value)
+    {
+        // Accept the display suffixes this editor generates, then require the
+        // remaining text to contain exactly one finite numeric value.
+        text = text.trim();
+        if (isPercent)
+        {
+            const auto lowerText = text.toLowerCase();
+            if (lowerText.endsWith ("log") || lowerText.endsWith ("exp"))
+                text = text.substring (0, text.length() - 3).trim();
+            if (text.endsWith ("%"))
+                text = text.dropLastCharacters (1).trim();
         }
 
-        const auto boundedValue = juce::jlimit (slider.getMinimum(), slider.getMaximum(),
-                                                enteredValue);
-        slider.setValue (boundedValue, juce::sendNotificationSync);
-        refreshDisplay();
-    };
-}
-}
+        const auto input = text.toStdString();
+        const auto* start = input.c_str();
+        char* end = nullptr;
+        const auto parsed = std::strtod (start, &end);
+        // strtod accepts valid prefixes, so check the unconsumed tail below.
+        if (end == start || ! std::isfinite (parsed))
+            return false;
 
+        while (*end != '\0' && std::isspace (static_cast<unsigned char> (*end)))
+            ++end;
+        if (*end != '\0')
+            return false;
+
+        value = isPercent ? parsed / 100.0 : parsed;
+        return std::isfinite (value);
+    }
+
+    juce::String formatFilterCutoff (double cutoffHz)
+    {
+        return cutoffHz >= 1000.0
+            ? juce::String (cutoffHz / 1000.0, 1) + " kHz"
+            : juce::String (juce::roundToInt (cutoffHz)) + " Hz";
+    }
+
+    bool parseFilterCutoff (juce::String text, double& value)
+    {
+        // Convert an optional kHz suffix to the parameter's native Hz unit.
+        text = text.trim().toLowerCase();
+        auto multiplier = 1.0;
+        if (text.endsWith ("khz"))
+        {
+            text = text.dropLastCharacters (3).trim();
+            multiplier = 1000.0;
+        }
+        else if (text.endsWith ("hz"))
+            text = text.dropLastCharacters (2).trim();
+        if (! parseDisplayedValue (text, false, value))
+            return false;
+        value *= multiplier;
+        return std::isfinite (value);
+    }
+
+    bool parseFilterSlope (juce::String text, double& value)
+    {
+        // The host/DSP store slope as a number of dB per octave; the suffix is
+        // only a display aid and is not part of the parameter value.
+        text = text.trim();
+        if (text.toLowerCase().endsWith ("db/oct"))
+            text = text.dropLastCharacters (6).trim();
+        return parseDisplayedValue (text, false, value);
+    }
+
+    juce::String formatCompansionRatio (double levelIndependence)
+    {
+        const auto sliderValue = std::clamp (levelIndependence, 0.0, 1.0);
+        if (sliderValue <= 0.0)
+            return "1:1";
+        if (sliderValue >= 1.0)
+            return "32:1";
+
+        auto ratioText = juce::String (compansionRatioFromSlider (sliderValue), 2);
+        while (ratioText.endsWith ("0"))
+            ratioText = ratioText.dropLastCharacters (1);
+        if (ratioText.endsWith ("."))
+            ratioText = ratioText.dropLastCharacters (1);
+        return ratioText + ":1";
+    }
+
+    void makeValueLabelEditable (EditableValueLabel& label, juce::Slider& slider,
+                                 bool isPercent, std::function<void()> refreshDisplay)
+    {
+        // Reusable path for labels whose display unit is otherwise the slider's
+        // native value. Specialized units provide their own commit parser.
+        label.setEditable (true, false, false);
+        label.onCommit = [&slider, isPercent, refreshDisplay] (const juce::String& text)
+        {
+            double enteredValue = 0.0;
+            if (! parseDisplayedValue (text, isPercent, enteredValue))
+            {
+                refreshDisplay();
+                return;
+            }
+
+            const auto boundedValue = juce::jlimit (slider.getMinimum(), slider.getMaximum(),
+                                                    enteredValue);
+            slider.setValue (boundedValue, juce::sendNotificationSync);
+            refreshDisplay();
+        };
+    }
+} // namespace
+
+// ======================================================================================================
+// StageSequenceInputFilter keeps the editable stage-order field to the six supported stage letters before
+// commitStageSequence() validates and publishes the complete permutation.
+// ======================================================================================================
 juce::String PkDistAudioProcessorEditor::StageSequenceInputFilter::filterNewText (
     juce::TextEditor&, const juce::String& input)
 {
@@ -250,6 +278,10 @@ juce::String PkDistAudioProcessorEditor::StageSequenceInputFilter::filterNewText
     return result;
 }
 
+// ======================================================================================================
+// PkDistLookAndFeel centralizes the plug-in's dark palette and compact control drawing. JUCE calls these
+// drawing hooks while painting the editor; they only render state and do not alter processor parameters.
+// ======================================================================================================
 PkDistLookAndFeel::PkDistLookAndFeel()
 {
     setColour (juce::Label::textColourId, juce::Colour (0xfff2f2f2));
@@ -391,6 +423,10 @@ void PkDistLookAndFeel::drawLinearSlider (juce::Graphics& graphics, int x, int y
                           thumbDiameter, thumbDiameter);
 }
 
+// ======================================================================================================
+// TransferCurveDisplay samples processor snapshots for the two graphs. Its timer runs on JUCE's message
+// thread, while the processor publishes parameter/DSP snapshots safely for display.
+// ======================================================================================================
 TransferCurveDisplay::TransferCurveDisplay (PkDistAudioProcessor& audioProcessor)
     : processor (audioProcessor)
 {
@@ -404,13 +440,21 @@ TransferCurveDisplay::~TransferCurveDisplay()
     stopTimer();
 }
 
+// ======================================================================================================
+// The timer notices new curve state and requests repainting; paint() and drawPlot() then render the static
+// transfer curve and the processed two-cycle sine response without touching live audio buffers.
+// ======================================================================================================
 void TransferCurveDisplay::timerCallback()
 {
+    // This timer is attached to the display Component and therefore runs on
+    // JUCE's message thread, not the host's audio callback.
     if (onTimerTick)
         onTimerTick();
 
     const auto prepared = processor.getPreparedTransferCurve();
     const auto& parameters = prepared.parameters;
+    // Compare the last message-thread snapshot first. Unchanged controls need
+    // neither a new 513-point curve sample nor another background render request.
     const auto amount = processor.parameters.getRawParameterValue ("amount")->load();
     const auto dcMix = processor.parameters.getRawParameterValue ("removeDc")->load();
     const auto compansion = CompansionParameters {
@@ -428,6 +472,8 @@ void TransferCurveDisplay::timerCallback()
         && oversamplingEnabled == lastOversamplingEnabled
         && sameDouble (sampleRate, lastSampleRate))
     {
+        // Even when controls are unchanged, a background graph render may have
+        // completed since the previous tick; collect it without resubmitting.
         SineResponseResult result;
         if (sineResponseWorker.takeLatestResult (result)
             && result.generation == requestedGeneration)
@@ -445,8 +491,12 @@ void TransferCurveDisplay::timerCallback()
     lastOversamplingEnabled = oversamplingEnabled;
     lastSampleRate = sampleRate;
     hasParameters = true;
+    // The left plot is static transfer output over [-1,1]. The sine plot includes
+    // the full kernel and is rendered asynchronously from this same snapshot.
     for (size_t i = 0; i < pointCount; ++i)
     {
+        // Include both endpoints and evenly spaced inputs so the plotted x axis
+        // matches the graph labels exactly.
         const auto proportion = static_cast<double> (i) / static_cast<double> (pointCount - 1);
         const auto x = -1.0 + 2.0 * proportion;
         curveValues[i] = static_cast<float> (evaluatePreparedTransferCurve (x, prepared));
@@ -474,6 +524,8 @@ void TransferCurveDisplay::timerCallback()
 
 void TransferCurveDisplay::paint (juce::Graphics& graphics)
 {
+    // paint() only draws cached arrays. It performs no DSP or file/thread wait,
+    // so repeated host repaints remain cheap and message-thread safe.
     auto area = getLocalBounds();
     const auto gap = ui (12);
     const auto width = (area.getWidth() - gap) / 2;
@@ -497,6 +549,8 @@ void TransferCurveDisplay::drawPlot (juce::Graphics& graphics, juce::Rectangle<i
     graphics.setColour (juce::Colour (0xff4a4d50));
     graphics.drawRoundedRectangle (bounds.toFloat(), 7.0f, 1.0f);
 
+    // Keep title/footer outside the plot rectangle so axes and data share one
+    // fixed inner region in both graph panels.
     auto plot = bounds.reduced (ui (10), ui (8));
     graphics.setColour (juce::Colour (0xfff2f2f2));
     graphics.setFont (juce::Font (juce::FontOptions (uiFont (17.0f)).withStyle ("Bold")));
@@ -510,6 +564,8 @@ void TransferCurveDisplay::drawPlot (juce::Graphics& graphics, juce::Rectangle<i
     graphics.setColour (juce::Colour (0xff252728));
     graphics.fillRect (plot);
 
+    // The graph uses a fixed vertical range of -1.5..1.5; x maps evenly over
+    // all 513 samples, including both ends of the displayed interval.
     const auto yFor = [&plot] (double value)
     {
         return static_cast<float> (plot.getY() + (1.5 - value) / 3.0 * plot.getHeight());
@@ -521,6 +577,8 @@ void TransferCurveDisplay::drawPlot (juce::Graphics& graphics, juce::Rectangle<i
     };
 
     graphics.setColour (juce::Colour (0xff3a3d3f));
+    // Draw half-unit horizontal guides, including the zero line which is
+    // redrawn brighter below to make positive/negative output easy to compare.
     for (int tick = -3; tick <= 3; ++tick)
     {
         const auto value = static_cast<double> (tick) * 0.5;
@@ -530,6 +588,8 @@ void TransferCurveDisplay::drawPlot (juce::Graphics& graphics, juce::Rectangle<i
     }
 
     constexpr auto xTicks = 4;
+    // The left graph uses input x=-1..1; the right graph uses normalized time
+    // 0..1 across its two-cycle capture.
     for (int tick = 0; tick <= xTicks; ++tick)
     {
         const auto x = static_cast<float> (plot.getX())
@@ -561,6 +621,8 @@ void TransferCurveDisplay::drawPlot (juce::Graphics& graphics, juce::Rectangle<i
                              juce::Justification::centredRight, 1);
 
     juce::Path curve;
+    // Build the entire path before clipping so the panel boundary clips strokes
+    // rather than changing the sampled waveform data.
     curve.startNewSubPath (xFor (0), yFor (values[0]));
     for (size_t i = 1; i < pointCount; ++i)
         curve.lineTo (xFor (i), yFor (values[i]));
@@ -576,14 +638,26 @@ void TransferCurveDisplay::drawPlot (juce::Graphics& graphics, juce::Rectangle<i
     graphics.drawFittedText (footer, footerArea, juce::Justification::centredLeft, 1);
 }
 
+// ======================================================================================================
+// The editor constructor creates controls, attaches them to APVTS parameters, and wires non-parameter
+// actions such as preset dialogs and stage-order editing. JUCE constructs it when the host opens the UI.
+// ======================================================================================================
 PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& audioProcessor)
     : AudioProcessorEditor (&audioProcessor),
       pluginProcessor (audioProcessor),
       graphDisplay (audioProcessor)
 {
+    // --- Establish the editor's JUCE ownership and drawing context. ---
+    // AudioProcessorEditor is the host-owned window around these Components;
+    // pluginProcessor is a reference back to the longer-lived audio processor.
+    // The graph also reads processor snapshots, but never asks the audio thread
+    // to call into a Component.
     setLookAndFeel (&lookAndFeel);
     setOpaque (true);
 
+    // --- Create the six visual containers before placing their children. ---
+    // GroupComponent paints a titled outline; it does not own or parameterize
+    // the sliders that will be added to the same editor separately.
     groups[0].setText ("Linear");
     groups[1].setText ("Exponential/Log");
     groups[2].setText ("Polynomial");
@@ -593,6 +667,10 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     for (auto& group : groups)
         addAndMakeVisible (group);
 
+    // --- Configure the global Dry/Wet control. ---
+    // A SliderAttachment is a JUCE bridge: it listens for host/APVTS changes
+    // and sends GUI gestures back through the same parameter. The separate
+    // value Label remains editable while the slider draws only its track/thumb.
     amountLabel.setText ("Dry/Wet", juce::dontSendNotification);
     amountLabel.setJustificationType (juce::Justification::centredLeft);
     amountLabel.setFont (juce::Font (juce::FontOptions (uiFont (20.0f)).withStyle ("Bold")));
@@ -606,13 +684,21 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     addAndMakeVisible (amountSlider);
     amountAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         pluginProcessor.parameters, "amount", amountSlider);
+    // Slider callbacks run on the message thread; updating this label here
+    // keeps the displayed native value in step with mouse and host automation.
     amountSlider.onValueChange = [this] { updateAmountValue(); };
     updateAmountValue();
     makeValueLabelEditable (amountValueLabel, amountSlider, false,
                             [this] { updateAmountValue(); });
 
+    // --- Build the 19 transfer-curve sliders from parallel metadata tables. ---
+    // The array index selects a control's label/range/formatting together. The
+    // stable parameter ID is the actual connection key; visible text is free to
+    // change without changing host automation identity or saved session state.
     for (size_t i = 0; i < sliders.size(); ++i)
     {
+        // Configure the visual control independently from its APVTS parameter.
+        // SliderAttachment below is what makes the visual value bidirectional.
         auto& slider = sliders[i];
         slider.setSliderStyle (juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -642,6 +728,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
 
         sliderAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
             pluginProcessor.parameters, parameterIDs[i], slider);
+        // Cutoff is logarithmic in frequency: equal normalized movement should
+        // cover octaves evenly rather than spending most travel near 20 kHz.
         if (i == 17)
         {
             constexpr auto cutoffStart = 20.0;
@@ -657,6 +745,9 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
                     return std::log (value / cutoffStart) / std::log (cutoffEnd / cutoffStart);
                 }});
         }
+        // The callback formats native values for people, while APVTS continues
+        // to store native units (for example Hz rather than a displayed kHz).
+        // These callbacks are invoked by the attachment as well as user edits.
         slider.onValueChange = [this, i]
         {
             if (i == 14)
@@ -680,6 +771,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         slider.onValueChange();
         if (i == 17 || i == 18)
         {
+            // Cutoff and slope accept unit suffixes; their specialized parsers
+            // strip those suffixes before setting the native parameter value.
             auto& label = valueLabels[i];
             label.setEditable (true, false, false);
             label.onCommit = [this, i] (const juce::String& text)
@@ -697,8 +790,14 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
                                    [this, i] { sliders[i].onValueChange(); });
     }
 
+    // --- Configure Linear controls, whose random curve has extra state. ---
+    // The four sliders are ordinary APVTS parameters. Random mode and its seven
+    // precise deviation fractions are processor state, so the section actions
+    // below update them through processor methods as well as moving sliders.
     for (size_t i = 0; i < linearSliders.size(); ++i)
     {
+        // Linear values are shown separately because Segment count is integer,
+        // while Position/Deviation/Max Deviation have three decimal places.
         auto& slider = linearSliders[i];
         slider.setSliderStyle (juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -720,6 +819,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         linearSliderAttachments[i] = std::make_unique<
             juce::AudioProcessorValueTreeState::SliderAttachment> (
                 pluginProcessor.parameters, linearParameterIDs[i], slider);
+        // Segment count is rendered as an integer; the other Linear values
+        // retain three decimal places so small stored deviations are visible.
         slider.onValueChange = [this, i]
         {
             const auto precision = i == 2 ? 0 : 3;
@@ -731,8 +832,14 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
                                [this, i] { linearSliders[i].onValueChange(); });
     }
 
+    // --- Configure Level Independence (compansion) controls. ---
+    // The first slider is a normalized control rendered as a ratio. Attack and
+    // Release are native milliseconds with logarithmic pointer travel; the
+    // processor also enforces Release >= Attack for host-originated edits.
     for (size_t i = 0; i < compansionSliders.size(); ++i)
     {
+        // Read the range from APVTS so GUI and host share native bounds. Attack
+        // and Release then use a logarithmic slider mapping over milliseconds.
         auto& slider = compansionSliders[i];
         slider.setSliderStyle (juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -741,6 +848,9 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
             pluginProcessor.parameters.getParameter (compansionParameterIDs[i]));
         if (parameter != nullptr)
         {
+            // Reuse the APVTS range as the source of truth instead of duplicating
+            // bounds here. The custom mapping changes only slider travel, not
+            // the value stored in the parameter tree or passed to the DSP.
             const auto& range = parameter->getNormalisableRange();
             slider.setRange (range.start, range.end, range.interval);
             if (i > 0)
@@ -773,6 +883,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
                 pluginProcessor.parameters, compansionParameterIDs[i], slider);
         slider.onValueChange = [this, i]
         {
+            // Keep the timing pair valid immediately for GUI edits. The
+            // processor's listener applies the same invariant to host changes.
             if (i == 1)
             {
                 const auto attackMilliseconds = compansionSliders[1].getValue();
@@ -798,6 +910,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         slider.onValueChange();
         if (i == 0)
         {
+            // A typed ratio is converted back to the normalized slider value;
+            // this avoids exposing the internal 0..1 mapping in the UI.
             auto& valueLabel = compansionValueLabels[i];
             valueLabel.setEditable (true, false, false);
             valueLabel.onCommit = [this, i] (const juce::String& text)
@@ -824,6 +938,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
                 [this, i] { compansionSliders[i].onValueChange(); });
         }
     }
+    // The ratio control displays a 1:1..32:1 label while retaining its normalized
+    // APVTS value; Attack and Release labels display their native milliseconds.
     compansionHeading.setText ("Level Independence", juce::dontSendNotification);
     compansionHeading.setName ("levelIndependenceHeading");
     compansionHeading.setFont (juce::Font (juce::FontOptions (uiFont (20.0f)).withStyle ("Bold")));
@@ -831,6 +947,10 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     addAndMakeVisible (compansionHeading);
     updateReversalControlState();
 
+    // --- Bind the utility toggles to APVTS booleans. ---
+    // ButtonAttachment is the toggle equivalent of SliderAttachment. Plugin On
+    // is handled explicitly because the VST3 wrapper's standard Bypass control
+    // has opposite polarity and must share this same processor setting.
     rmsToggle.setButtonText ("RMS Level Compensation");
     dcToggle.setButtonText ("Remove DC");
     dcToggle.setTooltip ("A 5 Hz high-pass filter removes DC and slightly affects very low frequencies.");
@@ -861,6 +981,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
         juce::dontSendNotification);
     pluginOnToggle.onClick = [this]
     {
+        // setValueNotifyingHost sends the GUI gesture through JUCE's parameter
+        // API, so automation and the wrapper's inverted Bypass view stay synced.
         auto* pluginOn = pluginProcessor.parameters.getParameter ("pluginOn");
         pluginOn->setValueNotifyingHost (pluginOn->convertTo0to1 (
             pluginOnToggle.getToggleState() ? 1.0f : 0.0f));
@@ -890,6 +1012,9 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     sequenceLabel.setJustificationType (juce::Justification::centredLeft);
     sequenceLabel.setFont (juce::Font (juce::FontOptions (uiFont (18.0f))));
     addAndMakeVisible (sequenceLabel);
+    // --- Wire stage order as one editable six-letter transaction. ---
+    // The input filter limits characters as they are typed, but commitStageSequence
+    // still validates the full permutation before the processor changes anything.
     sequenceEditor.setInputFilter (&sequenceInputFilter, false);
     sequenceEditor.setName ("tcSequenceEditor");
     sequenceEditor.setInputRestrictions (6);
@@ -904,6 +1029,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     resetSequenceButton.setName ("resetSequence");
     resetSequenceButton.onClick = [this]
     {
+        // Reset is one complete-order update, not six intermediate host changes.
         pluginProcessor.setTransferCurveStageOrder (defaultTransferCurveStageOrder);
         sequenceEditor.setText ("LEPSCF", juce::dontSendNotification);
     };
@@ -911,9 +1037,14 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     randomizeSequenceButton.onClick = [this] { randomizeStageSequence(); };
     randomizeSequenceButton.setName ("randomizeSequence");
     addAndMakeVisible (randomizeSequenceButton);
+    // --- Refresh display-only state on JUCE's message thread. ---
+    // Timer callbacks are safe places to touch Components. The audio callback
+    // only publishes atomics/snapshots and never invokes these visual updates.
     graphDisplay.onTimerTick = [this]
     {
         const auto prepared = pluginProcessor.getPreparedTransferCurve();
+        // Active buttons and the order field also reflect changes made by the
+        // host or preset loader, not just actions originating in this editor.
         const auto activeStages = pluginProcessor.getActiveStages();
         for (size_t i = 0; i < activeStages.size(); ++i)
             if (activeStageToggles[i].getToggleState() != activeStages[i])
@@ -931,6 +1062,9 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
             : "DSP Load: " + juce::String (pluginProcessor.getDspLoad(), 1) + "%",
             juce::dontSendNotification);
     };
+    // --- Define shared reset/random operations for section buttons. ---
+    // Random values are selected in native units, then sent through Slider so
+    // attachments notify the host exactly as they do for a manual drag.
     auto* random = &juce::Random::getSystemRandom();
     const auto randomizeSlider = [random] (juce::Slider& slider, float minimum,
                                              float maximum, float step)
@@ -947,12 +1081,16 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     };
     const auto randomizeLinearSection = [this, randomizeSlider, random]
     {
+        // First choose the four exposed values; then choose the hidden curve
+        // shape used only when Linear is in random mode.
         for (size_t i = 0; i < linearSliders.size(); ++i)
             randomizeSlider (linearSliders[i], linearParameterMinimums[i],
                              linearParameterMaximums[i], linearParameterSteps[i]);
         std::array<float, 7> fractions {};
         for (auto& fraction : fractions)
             fraction = 2.0f * random->nextFloat() - 1.0f;
+        // Mode and fractions are custom state alongside the four APVTS controls.
+        // Publish them before ending the batch so the worker sees one coherent shape.
         pluginProcessor.setLinearCurveMode (LinearCurveMode::random);
         pluginProcessor.setLinearRandomFractions (fractions);
     };
@@ -965,6 +1103,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
 
     const auto resetLinearSection = [this]
     {
+        // Reset returns Linear to its deterministic two-segment interpretation
+        // and clears the random fractions kept outside the APVTS parameter tree.
         for (size_t i = 0; i < linearSliders.size(); ++i)
             linearSliders[i].setValue (linearParameterDefaults[i], juce::sendNotificationSync);
         pluginProcessor.setLinearCurveMode (LinearCurveMode::twoSegment);
@@ -982,6 +1122,9 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     sectionRandomizeButtons[3].setName ("randomizeSinusoid");
     sectionRandomizeButtons[4].setName ("randomizeClipping");
     sectionRandomizeButtons[5].setName ("randomizeFilter");
+    // --- Connect per-section actions. ---
+    // A batch brackets multi-slider edits. The worker can then prepare one
+    // coherent final curve rather than snapshots of partially randomized UI.
     sectionRandomizeButtons[0].onClick = [this, randomizeLinearSection]
     {
         pluginProcessor.beginRandomizationUpdate();
@@ -1035,6 +1178,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     sectionResetButtons[5].onClick = [resetCurveRange] { resetCurveRange (17, 2); };
     for (auto& button : sectionResetButtons)
         addAndMakeVisible (button);
+    // The six Active buttons use APVTS attachments too; their processor
+    // parameter listener publishes the same booleans used by the DSP snapshot.
     constexpr std::array<const char*, 6> activeStageComponentNames
         { "activeStageLinear", "activeStageExponentialLog", "activeStagePolynomial",
           "activeStageSinusoid", "activeStageClipping", "activeStageFilter" };
@@ -1054,6 +1199,9 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
                 pluginProcessor.parameters, activeStageParameterNames[i], toggle);
     }
 
+    // --- Connect global curve actions and graph display. ---
+    // These buttons intentionally touch curve controls and Linear's custom
+    // shape state only; Dry/Wet, Plugin On, and processing options are preserved.
     resetButton.setName ("resetAll");
     resetButton.onClick = [this]
     {
@@ -1066,6 +1214,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     };
     randomizeButton.onClick = [this, randomizeSlider, randomizeLinearSection]
     {
+        // Keep the batch open across all sliders and Linear's custom fractions.
         pluginProcessor.beginRandomizationUpdate();
         for (size_t i = 0; i < sliders.size(); ++i)
             randomizeSlider (sliders[i], parameterMinimums[i],
@@ -1078,6 +1227,8 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     addAndMakeVisible (randomizeButton);
     addAndMakeVisible (graphDisplay);
 
+    // JUCE calls resized() after construction and whenever the host resizes the
+    // editor. Bounds are therefore derived there rather than fixed here.
     setResizable (true, true);
     setResizeLimits (ui (1800), ui (1040), ui (2400), ui (1400));
     setSize (ui (2080), ui (1100));
@@ -1089,8 +1240,14 @@ PkDistAudioProcessorEditor::~PkDistAudioProcessorEditor()
     setLookAndFeel (nullptr);
 }
 
+// ======================================================================================================
+// Preset dialogs run on the message thread. They validate/read or write XML away from processBlock(), then
+// route accepted state through the processor's preset/state application methods.
+// ======================================================================================================
 void PkDistAudioProcessorEditor::showPresetDialog (bool saving)
 {
+    // The chooser is asynchronous: it can outlive this callback, so capture a
+    // SafePointer and re-check it before accessing editor-owned processor state.
     auto startFolder = getPresetDialogFolder();
     if (! startFolder.isDirectory())
         startFolder = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
@@ -1104,6 +1261,8 @@ void PkDistAudioProcessorEditor::showPresetDialog (bool saving)
         : juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     presetFileChooser->launchAsync (flags, [safeThis, saving] (const juce::FileChooser& chooser)
     {
+        // JUCE invokes this callback later, after the native chooser closes.
+        // SafePointer becomes null if the editor was closed in the meantime.
         if (safeThis == nullptr) return;
         const auto selected = chooser.getResult();
         if (selected.getFullPathName().isEmpty())
@@ -1117,6 +1276,8 @@ void PkDistAudioProcessorEditor::showPresetDialog (bool saving)
             return;
         }
         auto target = selected;
+        // Normalize the extension even if the user typed it with different case;
+        // save output and the chooser's filter then agree on .pkdist.
         if (saving && target.getFileExtension() != ".pkdist")
         {
             if (target.getFileExtension().compareIgnoreCase (".pkdist") == 0)
@@ -1125,10 +1286,14 @@ void PkDistAudioProcessorEditor::showPresetDialog (bool saving)
                 target = juce::File (target.getFullPathName() + ".pkdist");
         }
 
+        // Only remember the selected folder after successful I/O; a canceled or
+        // invalid operation must not silently change the next dialog's location.
         juce::String error;
         auto succeeded = false;
         if (saving)
         {
+            // Serialize only after a path is accepted. replaceWithData avoids a
+            // partially written preset if creating the target file fails.
             const auto preset = safeThis->pluginProcessor.createPresetXmlText();
             succeeded = target.replaceWithData (preset.toRawUTF8(),
                                                  static_cast<size_t> (preset.getNumBytesAsUTF8()));
@@ -1137,6 +1302,8 @@ void PkDistAudioProcessorEditor::showPresetDialog (bool saving)
         }
         else
         {
+            // Parsing/whole-file validation is delegated to the processor, which
+            // applies state only after every value and deviation has passed.
             const auto contents = target.loadFileAsString();
             if (contents.isEmpty())
                 error = "The selected preset file is empty or could not be read.";
@@ -1153,6 +1320,10 @@ void PkDistAudioProcessorEditor::showPresetDialog (bool saving)
     });
 }
 
+// ======================================================================================================
+// These small UI refresh helpers keep formatted values and conditional reversal controls aligned with the
+// latest slider state; slider attachments deliver parameter changes to the editor.
+// ======================================================================================================
 void PkDistAudioProcessorEditor::updateAmountValue()
 {
     amountValueLabel.setDisplayText (juce::String (amountSlider.getValue(), 2));
@@ -1160,6 +1331,8 @@ void PkDistAudioProcessorEditor::updateAmountValue()
 
 void PkDistAudioProcessorEditor::updateReversalControlState()
 {
+    // Reversal sliders have no effect when Single Curve is at zero. Keep labels
+    // readable but dim their readouts and disable slider interaction together.
     const auto enabled = sliders[10].getValue() != 0.0;
     for (const auto index : { size_t { 11 }, size_t { 12 } })
     {
@@ -1217,8 +1390,15 @@ void PkDistAudioProcessorEditor::paint (juce::Graphics& graphics)
                        juce::Justification::centredLeft);
 }
 
+// ======================================================================================================
+// resized() is called by JUCE when the host changes editor bounds. It lays out the complete interface from
+// the current editor rectangle; it does not change parameter values or DSP state.
+// ======================================================================================================
 void PkDistAudioProcessorEditor::resized()
 {
+    // --- Reserve the header and graph before allocating the control rows. ---
+    // The graph gets a fixed share of the remaining height; all horizontal
+    // measurements below respond to the width at which the host opened the UI.
     const auto gap = ui (16);
     const auto stageColumnGap = ui (12);
     auto area = getLocalBounds().reduced (ui (20));
@@ -1237,6 +1417,9 @@ void PkDistAudioProcessorEditor::resized()
     buildTimestampLabel.setBounds (titleArea.withY (
         pluginOnToggle.getBottom() + ui (6)).withHeight (ui (25)));
 
+    // Reserve the header first, then divide the remaining editor height between
+    // controls and graphs. The horizontal section geometry below uses measured
+    // text widths so the layout fits both displayed and edited values.
     const auto graphHeight = juce::roundToInt (static_cast<float> (area.getHeight() - gap) * 0.40f);
     const auto controlsHeight = area.getHeight() - gap - graphHeight;
     auto controlsArea = area.removeFromTop (controlsHeight);
@@ -1249,8 +1432,8 @@ void PkDistAudioProcessorEditor::resized()
     controlsArea.removeFromBottom (gap);
 
     constexpr auto stageColumnsRightInset = 5;
-    // The group outline sits about 3.2 px inside the group edge; a 6 px label inset
-    // leaves about 2.8 px between its inner stroke and the first glyph.
+    // Leave a deliberate inset from the panel bounds for the label glyphs;
+    // JUCE's GroupComponent outline stroke and font rasterization consume part of it.
     constexpr auto sectionLeftInset = 6;
     constexpr auto sectionRightInset = 3;
     constexpr auto labelTrackGap = 0;
@@ -1266,9 +1449,13 @@ void PkDistAudioProcessorEditor::resized()
         if (index < 17) return size_t { 4 };
         return size_t { 5 };
     };
+    // Measure rendered labels and widest possible values before allocating each
+    // panel. This preserves edit-mode fit, including suffixes and minus signs.
     for (size_t i = 0; i < sliders.size(); ++i)
     {
         const auto section = sectionForSlider (i);
+        // The longest label determines the left column for every row in that
+        // stage group, so short labels do not make their tracks jump around.
         const auto labelWidth = static_cast<int> (std::ceil (
             juce::GlyphArrangement::getStringWidth (
                 parameterLabels[i].getFont(), parameterLabels[i].getText()))) + 1;
@@ -1301,6 +1488,8 @@ void PkDistAudioProcessorEditor::resized()
         measure (valueLabels[i].getText());
         constexpr auto editPadding = 6; // JUCE TextEditor uses 4 px left and 2 px right.
         const auto needed = static_cast<int> (std::ceil (widest)) + 1 + editPadding;
+        // The extra pixel covers glyph rounding; TextEditor padding is included
+        // because clicking a readout replaces the Label with an editor.
         valueWidths[section] = juce::jmax (valueWidths[section], needed);
     }
     const auto linearLabelWidthRequired = [&]
@@ -1315,6 +1504,8 @@ void PkDistAudioProcessorEditor::resized()
     const auto linearValueWidthRequired = static_cast<int> (std::ceil (
         juce::GlyphArrangement::getStringWidth (linearValueLabels[0].getFont(), "-1.000")))
         + 1 + editableTextHorizontalPadding;
+    // Linear's displayed deviation is the widest signed three-decimal value;
+    // reserve its own readout width while all stage tracks share one length.
     const auto& allocationLabelWidths = labelWidths;
     std::array<int, 5> minimumWidths {
         sectionLeftInset + sectionRightInset + linearLabelWidthRequired + linearValueWidthRequired
@@ -1329,6 +1520,9 @@ void PkDistAudioProcessorEditor::resized()
                                        allocationLabelWidths[5] + valueWidths[5]) - readoutTextInset
             + labelTrackGap + trackValueGap + minimumComponentWidth
     };
+    // --- Allocate stage columns from measured minimum requirements. ---
+    // Share available stage width after satisfying each panel's label, readout,
+    // and minimum track travel. The final column contains both Clipping and Filter.
     const auto requiredGroupWidth = std::accumulate (
         minimumWidths.begin(), minimumWidths.end(), 0);
     const auto minimumEditorWidth = getWidth()
@@ -1336,6 +1530,8 @@ void PkDistAudioProcessorEditor::resized()
                          - controlsArea.getWidth());
     if (getWidth() < minimumEditorWidth)
     {
+        // A user can resize below the content's usable minimum. Grow only the
+        // width and let JUCE call resized() again with the corrected bounds.
         setSize (minimumEditorWidth, getHeight());
         return;
     }
@@ -1344,6 +1540,8 @@ void PkDistAudioProcessorEditor::resized()
     const auto extraWidth = availableGroupWidth - requiredGroupWidth;
     const auto evenExtraWidth = extraWidth / 5;
     const auto remainingExtraWidth = extraWidth % 5;
+    // Distribute remainder pixels across columns so their total exactly matches
+    // available width instead of leaving a rounding gap at the right edge.
     std::array<int, 5> stageColumnWidths {};
     for (size_t i = 0; i < stageColumnWidths.size(); ++i)
     {
@@ -1353,6 +1551,8 @@ void PkDistAudioProcessorEditor::resized()
         stageColumnWidths[i] = minimumWidths[i] + evenExtraWidth + remainderAdjustment;
     }
 
+    // Place five columns in their fixed order; Clipping and Filter share the
+    // final column vertically so the six processing stages fit the editor width.
     groups[0].setBounds (controlsArea.removeFromLeft (stageColumnWidths[0]));
     controlsArea.removeFromLeft (stageColumnGap);
     groups[1].setBounds (controlsArea.removeFromLeft (stageColumnWidths[1]));
@@ -1369,6 +1569,7 @@ void PkDistAudioProcessorEditor::resized()
     rightColumn.removeFromTop (stackedGap);
     groups[5].setBounds (rightColumn);
 
+    // --- Lay out the wide Dry/Wet row independently from the stage groups. ---
     auto amountArea = amountPanelBounds.reduced (ui (22), ui (13));
     amountLabel.setBounds (amountArea.removeFromLeft (ui (142)));
     amountValueLabel.setBounds (amountArea.removeFromRight (ui (72)));
@@ -1385,6 +1586,9 @@ void PkDistAudioProcessorEditor::resized()
         juce::GlyphArrangement::getStringWidth (parameterLabels[13].getFont(),
                                                 parameterLabels[13].getText()))) + 1);
 
+    // --- Find the shared visible track length and place Linear rows. ---
+    // Linear uses its own track/readout widths, but shares the common visible
+    // track length chosen to fit every ordinary stage row.
     auto linearRows = groups[0].getBounds().withTrimmedLeft (sectionLeftInset)
                                            .withTrimmedRight (sectionRightInset);
     linearRows.removeFromTop (ui (30));
@@ -1396,6 +1600,8 @@ void PkDistAudioProcessorEditor::resized()
         - (linearValueWidth - readoutTextInset) - labelTrackGap - trackValueGap;
     for (size_t section = 1; section < groups.size(); ++section)
     {
+        // The narrowest feasible ordinary row sets the common length; this
+        // keeps sliders visually aligned across columns with different labels.
         const auto rowWidth = groups[section].getWidth()
             - sectionLeftInset - sectionRightInset;
         commonStageTrackWidth = juce::jmin (commonStageTrackWidth,
@@ -1406,6 +1612,7 @@ void PkDistAudioProcessorEditor::resized()
     jassert (commonStageTrackWidth >= minimumComponentWidth);
     for (size_t i = 0; i < linearSliders.size(); ++i)
     {
+        // Linear's readout starts after the shared track plus one measured gap.
         auto row = linearRows.withY (linearRows.getY() + static_cast<int> (i) * linearRowHeight)
                              .withHeight (linearRowHeight);
         const auto controlX = row.getX();
@@ -1418,6 +1625,9 @@ void PkDistAudioProcessorEditor::resized()
                                     juce::jmax (0, row.getHeight() - 2 * verticalInset));
     }
 
+    // --- Position the 19 curve rows from each panel's measured columns. ---
+    // Position each stage row from its panel's measured maximum label/readout.
+    // Reversal rows keep their extra indent and shorten only their tracks.
     for (size_t i = 0; i < sliders.size(); ++i)
     {
         const auto groupIndex = sectionForSlider (i);
@@ -1434,6 +1644,8 @@ void PkDistAudioProcessorEditor::resized()
         auto row = rows.withY (rowY).withHeight (actualRowHeight);
 
         const auto isReversal = groupIndex == 1 && (i == 12 || i == 13);
+        // Reversal labels retain their intentional indentation. Their shorter
+        // tracks end at the same x coordinate as the other E/L tracks.
         const auto labelIndent = isReversal ? ui (22) : 0;
         const auto labelWidth = isReversal
             ? reversalLabelWidths[groupIndex] : sectionLabelWidths[groupIndex];
@@ -1458,12 +1670,15 @@ void PkDistAudioProcessorEditor::resized()
                               juce::jmax (0, row.getHeight() - 2 * verticalInset));
     }
 
+    // --- Lay out utility toggles, section actions, and the lower panel groups. ---
     auto optionsArea = optionsPanelBounds.reduced (ui (16), ui (14));
     const auto switchWidth = juce::roundToInt (std::max (32.0f, ui (48.0f)));
     constexpr auto labelSwitchGap = 12;
     const juce::Font toggleFont (juce::FontOptions (uiFont (20.0f)));
     const auto toggleWidth = [&] (const juce::ToggleButton& toggle)
     {
+        // Reserve text, label-to-switch gap, drawn switch width, and component
+        // inset so toggle labels never collide with the custom switch graphic.
         return juce::roundToInt (
             juce::GlyphArrangement::getStringWidth (toggleFont, toggle.getButtonText())
             + labelSwitchGap + switchWidth + ui (4.0f));
@@ -1475,6 +1690,7 @@ void PkDistAudioProcessorEditor::resized()
         juce::jmax (toggleWidth (dcToggle), juce::roundToInt (
             juce::GlyphArrangement::getStringWidth (toggleFont, "DSP Load: 100.0%")) + ui (4)));
     const auto optionsColumnGap = ui (24);
+    // The two-column toggle area ends before the flexible Stage Order group.
     const auto toggleY = optionsArea.getY();
     const auto secondColumnX = optionsArea.getX() + firstColumnWidth + optionsColumnGap;
     oversamplingToggle.setBounds (optionsArea.getX(), toggleY, firstColumnWidth, ui (38));
@@ -1486,6 +1702,9 @@ void PkDistAudioProcessorEditor::resized()
     rmsToggle.setBounds (optionsArea.getX(), thirdRowY, firstColumnWidth, ui (38));
     dcToggle.setBounds (secondColumnX, thirdRowY, secondColumnWidth, ui (38));
 
+    // --- Anchor Reset/Rand and Active controls to each stage panel footer. ---
+    // Anchor section actions to the bottom of each stage panel; stage-active
+    // toggles share that row but remain separate host parameters.
     const auto sectionButtonWidth = ui (70);
     const auto sectionButtonHeight = ui (30);
     const auto sectionButtonGap = ui (4);
@@ -1506,6 +1725,9 @@ void PkDistAudioProcessorEditor::resized()
             rowY, activeStageWidth, sectionButtonHeight);
     }
 
+    // --- Compute four lower-panel groups from their required widths. ---
+    // The bottom panel is laid out as four groups. Remaining horizontal room is
+    // divided into flexible gaps after reserving each group's required width.
     const auto globalButtonWidth = ui (210);
     const auto globalButtonHeight = sectionButtonHeight;
     const auto globalButtonGap = ui (6);
@@ -1535,10 +1757,14 @@ void PkDistAudioProcessorEditor::resized()
     const auto compansionLabelWidth = ui (180);
     const auto compansionValueWidth = ui (82);
     const auto compansionColumnGap = ui (6);
+    // Fixed group widths preserve current control sizes; only the gaps absorb
+    // the remaining editor width.
     compansionHeading.setBounds (compansionClusterX, optionsArea.getY() + ui (1),
                                  compansionClusterWidth, ui (20));
     for (size_t i = 0; i < compansionSliders.size(); ++i)
     {
+        // Split each row into label, gap, right-aligned value, gap, and the
+        // remaining slider track so the readout column stays aligned.
         auto row = juce::Rectangle<int> (
             compansionClusterX, optionsArea.getY() + ui (28) + static_cast<int> (i) * ui (28),
             compansionClusterWidth, ui (25));
@@ -1548,6 +1774,9 @@ void PkDistAudioProcessorEditor::resized()
         row.removeFromRight (compansionColumnGap);
         compansionSliders[i].setBounds (row.reduced (0, ui (4)));
     }
+    // --- Place Stage Order and preset actions in their reserved spaces. ---
+    // Align Stage Order to the lower options row, and center preset buttons in
+    // the unused span to the right of Level Independence readouts.
     const auto bottomOptionsCentreY = (rmsToggle.getBounds().getCentreY()
         + dcToggle.getBounds().getCentreY()
         + compansionSliders[2].getBounds().getCentreY()
@@ -1565,6 +1794,8 @@ void PkDistAudioProcessorEditor::resized()
         compansionSliders[2].getBounds().getCentreY() - presetButtonHeight / 2,
         presetButtonWidth, presetButtonHeight);
 
+    // Global reset/randomize sit above the Stage Order row; the order field and
+    // its two actions stay grouped on one lower row.
     resetButton.setBounds (globalButtonsX, globalButtonsY,
                            globalButtonWidth, globalButtonHeight);
     randomizeButton.setBounds (globalButtonsX + globalButtonWidth + globalButtonGap,
@@ -1583,6 +1814,10 @@ void PkDistAudioProcessorEditor::resized()
                                        sectionButtonHeight);
 }
 
+// ======================================================================================================
+// Stage-order actions create one complete permutation and send it through the processor's shared update
+// path, so the host parameter, text field, and DSP never observe a partial order.
+// ======================================================================================================
 void PkDistAudioProcessorEditor::commitStageSequence()
 {
     auto order = defaultTransferCurveStageOrder;

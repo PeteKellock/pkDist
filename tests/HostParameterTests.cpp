@@ -7,9 +7,21 @@
 #include <memory>
 #include <string>
 
+// ======================================================================================================
+// Verifies the host parameter contract and state synchronization exposed by PkDistAudioProcessor, including
+// registration names/order, normalized mappings, bypass, stage order, and preset round trips.
+// ======================================================================================================
+
+// ======================================================================================================
+// Runs the assertions against the same AudioProcessor parameter objects a host such as Max receives.
+// ======================================================================================================
 int main()
 {
     PkDistAudioProcessor processor;
+    // Hosts see parameters in registration order, including the wrapper-only
+    // standard Bypass adapter reported separately by JUCE.
+    // First assert the stable host contract: parameter count/order/names and
+    // the 720-value Stage Order encoding are independent of GUI presentation.
     constexpr std::array<const char*, 40> expectedNames {
         "Dry/Wet", "Linear - Position", "Linear - Deviation", "Linear - # of Segments",
         "Linear - Max Deviation", "Linear - Active", "E/L - Single Curve", "E/L - Split Curve",
@@ -43,6 +55,8 @@ int main()
         || hostStageOrder->getNumSteps() != 720)
     { std::cerr << "Stage Order is not a 720-step normalized parameter.\n"; return 4; }
 
+    // Rank/unrank is the stable mapping contract: each 0..719 integer identifies
+    // one lexicographic permutation and normalized values clamp at the endpoints.
     for (int index = 0; index < transferCurveStageOrderPermutationCount; ++index)
     {
         const auto order = unrankTransferCurveStageOrder (index);
@@ -58,6 +72,8 @@ int main()
         || decodeNormalizedTransferCurveStageOrder (1.1) != 719)
     { std::cerr << "Stage Order enumeration endpoints or normalized clamping failed.\n"; return 6; }
 
+    // This helper checks all three views at once: packed DSP order, integer
+    // parameter value, and the host-normalized value.
     const auto assertStageOrder = [&] (int expectedIndex)
     {
         const auto current = processor.getTransferCurveStageOrder();
@@ -83,6 +99,10 @@ int main()
     if (! assertStageOrder (decodeNormalizedTransferCurveStageOrder (0.371)))
     { std::cerr << "Normalized host Stage Order mapping did not synchronize.\n"; return 9; }
 
+    // Active booleans and Plugin On are bidirectional: APVTS host automation
+    // updates processor state, and processor setters notify host/UI observers.
+    // Each Active parameter is a JUCE bool, but the processor exposes it as a
+    // plain bool array consumed by the kernel's next block snapshot.
     for (size_t i = 0; i < 6; ++i)
     {
         const auto id = std::array<const char*, 6> { "activeLinear", "activeExponentialLog",
@@ -96,6 +116,8 @@ int main()
         if ((active->getValue() >= 0.5f) != (i == 4))
         { std::cerr << "DSP/UI Active setter did not update host parameter.\n"; return 12; }
     }
+    // Standard host Bypass has the inverse polarity from Plugin On. Test both
+    // directions through JUCE notification methods rather than calling helpers.
     auto* pluginOn = processor.parameters.getParameter ("pluginOn");
     auto* bypass = processor.getBypassParameter();
     pluginOn->setValueNotifyingHost (1.0f);
@@ -105,6 +127,8 @@ int main()
     bypass->setValueNotifyingHost (0.0f);
     if (pluginOn->getValue() != 1.0f || bypass->getValue() != 0.0f) return 15;
 
+    // Construct the real JUCE editor and locate named child components. These
+    // assertions check attachments and callbacks without relying on screen pixels.
     std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
     juce::TextEditor* sequence = nullptr;
     juce::TextButton* reset = nullptr;
@@ -160,6 +184,8 @@ int main()
     if (sinusoidActive->getValue() >= 0.5f) return 17;
     sinusoidActive->setValueNotifyingHost (1.0f);
     if (! activeToggle->getToggleState()) return 18;
+    // Manual entry, Reset, and Rand all use the same complete-order setter; the
+    // host-facing parameter must therefore never contain a partial permutation.
     sequence->setText ("FLEPSC", juce::dontSendNotification);
     sequence->onReturnKey();
     const auto manualOrder = processor.getTransferCurveStageOrder();
@@ -172,6 +198,8 @@ int main()
     if (! assertStageOrder (rankTransferCurveStageOrder (
             processor.getTransferCurveStageOrder()))) return 20;
 
+    // Session compatibility is distinct from preset naming: old host trees can
+    // still contain six legacy order values that must restore to one permutation.
     PkDistAudioProcessor oldStateSource;
     auto oldTree = oldStateSource.parameters.copyState();
     for (auto childIndex = oldTree.getNumChildren(); --childIndex >= 0;)
@@ -195,6 +223,9 @@ int main()
                restoredProcessor.parameters.getParameter ("stageOrder"))->get() != 719)
     { std::cerr << "Legacy six-parameter Stage Order state was not preserved.\n"; return 21; }
 
+    // Preset regression setup deliberately injects obsolete copied-tree nodes.
+    // Save must export only current host registrations; load must restore custom
+    // Linear mode/fractions and the one integer Stage Order entry.
     PkDistAudioProcessor presetSource;
     PkDistAudioProcessor presetTarget;
     auto setNative = [] (PkDistAudioProcessor& target, const char* id, float value)

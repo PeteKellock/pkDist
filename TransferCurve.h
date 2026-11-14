@@ -1,5 +1,11 @@
 #pragma once
 
+// ======================================================================================================
+// TransferCurve.h is pkDist's shared, mostly stateless curve model. The editor
+// graph, processor worker, and DSP kernel all use these parameter structures,
+// stage evaluators, normalization helpers, and deterministic RMS estimators.
+// ======================================================================================================
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -10,6 +16,11 @@
 #include <string_view>
 #include <utility>
 
+// ======================================================================================================
+// Stage identity and order helpers: the six letters form a complete permutation
+// stored as one rank 0..719. Parsing/formatting serves the GUI and host display;
+// normalized encode/decode serves host automation.
+// ======================================================================================================
 enum class LinearCurveMode : uint8_t
 {
     twoSegment,
@@ -146,6 +157,11 @@ inline std::string formatTransferCurveStageOrder (const TransferCurveStageOrder&
     return text;
 }
 
+// ======================================================================================================
+// Lehmer-code rank/unrank maps each permutation to a stable index in L,E,P,S,C,F
+// lexicographic order. Packing is a separate compact atomic representation used
+// inside the processor; both forms preserve one valid six-stage order.
+// ======================================================================================================
 constexpr std::array<int, 6> transferCurveStageOrderFactorials { 120, 24, 6, 2, 1, 1 };
 
 constexpr int rankTransferCurveStageOrder (const TransferCurveStageOrder& order) noexcept
@@ -158,6 +174,8 @@ constexpr int rankTransferCurveStageOrder (const TransferCurveStageOrder& order)
     auto rank = 0;
     for (size_t position = 0; position < order.size(); ++position)
     {
+        // Count the still-available letters that sort before this position's
+        // choice; each count selects a block of permutations of this size.
         const auto stage = static_cast<int> (order[position]);
         auto selected = size_t { 0 };
         while (selected < remainingCount && remaining[selected] != stage)
@@ -183,6 +201,8 @@ constexpr TransferCurveStageOrder unrankTransferCurveStageOrder (int rank) noexc
     auto order = TransferCurveStageOrder {};
     for (size_t position = 0; position < order.size(); ++position)
     {
+        // Divide by the remaining factorial block size to choose one letter,
+        // then remove it so later positions cannot repeat it.
         const auto factorial = transferCurveStageOrderFactorials[position];
         const auto selected = static_cast<size_t> (remainder / factorial);
         remainder %= factorial;
@@ -226,6 +246,11 @@ constexpr TransferCurveStageOrder decodeTransferCurveStageOrder (uint32_t packed
     return isValidTransferCurveStageOrder (order) ? order : defaultTransferCurveStageOrder;
 }
 
+// ======================================================================================================
+// Transfer-curve data model. Inputs x and outputs are normalized signal values;
+// frequency is cycles across [-1,1], phase is degrees, filter cutoff is Hz, and
+// filter slope is dB/octave. PreparedTransferCurve adds per-stage affine maps.
+// ======================================================================================================
 constexpr double transferCurvePi = 3.14159265358979323846264338327950288;
 constexpr size_t rmsReferenceSamplesPerAmplitude = 4096;
 constexpr std::array<double, 4> rmsReferenceAmplitudes { 0.25, 0.5, 0.75, 1.0 };
@@ -280,6 +305,11 @@ struct PreparedTransferCurve
     bool normalizationDiagnostic = false;
 };
 
+// ======================================================================================================
+// Exponential/Log stage helpers operate on normalized positions. Single Curve
+// bends the whole range; Split Curve bends each half with its own reversal, then
+// expLogMix blends the exponential and logarithmic shapes.
+// ======================================================================================================
 inline double exponentialCurve (double u, double bend)
 {
     if (std::abs (bend) < 1.0e-7)
@@ -317,6 +347,11 @@ inline double splitExponentialLogCurve (double x, const TransferCurveParameters&
         : -exponentialLogBlend (-x, lowerBend, p.expLogMix);
 }
 
+// ======================================================================================================
+// Linear stage helpers construct either one editable knee or a 3..8 segment
+// random curve. Each stored random fraction is in [-1,1] and scales the maximum
+// deviation at its corresponding interior segment point.
+// ======================================================================================================
 inline double linearKneeHeight (double x, double deviation)
 {
     return deviation >= 0.0 ? x + deviation * (1.0 - x)
@@ -330,16 +365,23 @@ inline double interpolateLinearSegment (double x, double xa, double ya, double x
 
 inline double evaluateLinearCurve (double x, const TransferCurveParameters& p)
 {
+    // Outside the designed control range Linear is deliberately transparent;
+    // later stages still receive the original over-range sample.
     if (x < -1.0 || x > 1.0)
         return x;
 
+    // Two-segment mode connects the endpoints through one movable knee.
     if (p.linearMode == LinearCurveMode::twoSegment)
     {
         const auto deviation = std::clamp (p.linearDeviation, -1.0, 1.0);
+        // Tiny deviations are treated as identity to avoid needless arithmetic
+        // around the default setting and keep the knee stable near zero.
         if (std::abs (deviation) < 0.0005)
             return x;
 
         const auto position = std::clamp (2.0 * p.linearPosition - 1.0, -1.0, 1.0);
+        // Convert the 0..1 slider position to the signal domain before deriving
+        // the knee output from the signed deviation.
         const auto knee = linearKneeHeight (position, deviation);
         if (position <= -1.0)
         {
@@ -359,6 +401,8 @@ inline double evaluateLinearCurve (double x, const TransferCurveParameters& p)
         return interpolateLinearSegment (x, position, knee, 1.0, 1.0);
     }
 
+    // Random mode walks the interior breakpoints in order and interpolates only
+    // the segment containing x; outside [-1,1] the stage remains the identity.
     const auto maxDeviation = std::clamp (p.linearMaxDeviation, 0.0, 1.0);
     if (maxDeviation < 0.0005)
         return x;
@@ -369,6 +413,8 @@ inline double evaluateLinearCurve (double x, const TransferCurveParameters& p)
     for (int i = 1; i < segmentCount; ++i)
     {
         const auto xb = -1.0 + 2.0 * static_cast<double> (i) / segmentCount;
+        // Breakpoints are evenly spaced in input. Their output heights are
+        // independently displaced but the endpoints remain fixed at ±1.
         const auto deviation = maxDeviation * std::clamp (
             p.linearRandomFractions[static_cast<size_t> (i - 1)], -1.0, 1.0);
         const auto yb = linearKneeHeight (xb, deviation);
@@ -380,6 +426,11 @@ inline double evaluateLinearCurve (double x, const TransferCurveParameters& p)
     return interpolateLinearSegment (x, xa, ya, 1.0, 1.0);
 }
 
+// ======================================================================================================
+// Stage evaluators implement the per-stage transfer functions. The sinusoid
+// adds a cycle-scaled component with endpoint-clamped depth/frequency scaling;
+// clipping blends the current value with a threshold-limited value.
+// ======================================================================================================
 inline double evaluateLinearStage (double x, const TransferCurveParameters& p)
 {
     return evaluateLinearCurve (x, p);
@@ -387,10 +438,14 @@ inline double evaluateLinearStage (double x, const TransferCurveParameters& p)
 
 inline double evaluateExponentialLogStage (double x, const TransferCurveParameters& p)
 {
+    // Reversal controls define the interior curve only; samples beyond the
+    // normalized range pass through unchanged, matching the stage's design.
     if (x >= -1.0 && x <= 1.0)
     {
         const auto crossfade = std::abs (p.singleCurve) + std::abs (p.splitCurve);
         if (crossfade > 0.0)
+            // The magnitudes select a weighted blend; sign controls each curve's
+            // direction in its helper rather than making a negative weight.
             return (std::abs (p.singleCurve) * singleExponentialLogCurve (x, p)
                   + std::abs (p.splitCurve) * splitExponentialLogCurve (x, p)) / crossfade;
     }
@@ -399,6 +454,8 @@ inline double evaluateExponentialLogStage (double x, const TransferCurveParamete
 
 inline double evaluatePolynomialStage (double x, const TransferCurveParameters& p)
 {
+    // Cache powers shared by the even/odd terms; coefficients are dimensionless
+    // and the first-order term supplies the adjustable linear slope.
     const auto x2 = x * x;
     const auto x4 = x2 * x2;
     return p.a1 * x + p.a2 * x2 + p.a3 * x2 * x + p.a4 * x4 + p.a5 * x4 * x;
@@ -406,6 +463,8 @@ inline double evaluatePolynomialStage (double x, const TransferCurveParameters& 
 
 inline double sinusoidDepthMultiplier (double x, double depthScaling)
 {
+    // Clamp only the local scaling coordinate. The direct x term remains
+    // unbounded in evaluateSinusoidStage so over-range input is preserved.
     const auto u = std::clamp (x, -1.0, 1.0);
     const auto d = std::clamp (depthScaling, -1.0, 1.0);
     return 1.0 - (std::abs (d) + d * u) * 0.5;
@@ -413,6 +472,8 @@ inline double sinusoidDepthMultiplier (double x, double depthScaling)
 
 inline double sinusoidPhase (double x, const TransferCurveParameters& p)
 {
+    // u is the local coordinate inside the nominal domain; outside it, the
+    // correction uses the endpoint slope to continue phase without a jump.
     const auto u = std::clamp (x, -1.0, 1.0);
     const auto scaling = std::clamp (p.sinusoidFrequencyScaling, -1.0, 1.0);
     const auto phasePosition = u - scaling * u * u * 0.5
@@ -424,16 +485,22 @@ inline double sinusoidPhase (double x, const TransferCurveParameters& p)
 inline double evaluateSinusoidStage (double x, const TransferCurveParameters& p)
 {
     const auto phaseRadians = p.phaseDegrees * (transferCurvePi / 180.0);
+    // Keep the original expression when scaling is zero; besides avoiding extra
+    // work this preserves the legacy curve's floating-point output exactly.
     if (std::abs (p.sinusoidDepthScaling) < 1.0e-6
         && std::abs (p.sinusoidFrequencyScaling) < 1.0e-6)
         return x + p.depth * std::sin (transferCurvePi * p.frequency * x + phaseRadians);
 
+    // The direct term remains the unbounded input x. Only sine depth uses the
+    // endpoint-clamped input, while sinusoidPhase extends endpoint density outside ±1.
     return x + p.depth * sinusoidDepthMultiplier (x, p.sinusoidDepthScaling)
         * std::sin (sinusoidPhase (x, p));
 }
 
 inline double evaluateClippingStage (double x, const TransferCurveParameters& p)
 {
+    // Square-root blend makes the amount slider more responsive near zero;
+    // threshold controls the hard-clipped limit while zero amount is identity.
     const auto clipBlend = std::sqrt (std::clamp (p.clippingAmount, 0.0, 1.0));
     const auto clipThreshold = 1.0 - 0.95 * std::clamp (p.threshold, 0.0, 1.0);
     const auto clipped = std::clamp (x, -clipThreshold, clipThreshold);
@@ -445,6 +512,11 @@ inline double applyCurveNormalization (double value, const CurveAffineNormalizat
     return coefficients.scale * value + coefficients.offset;
 }
 
+// ======================================================================================================
+// Ordered evaluation follows the user-selected stage permutation and Active
+// flags. The static filter response is unity; the live stateful filter is applied
+// by PkDistDspKernel at the same position in the chain.
+// ======================================================================================================
 inline double evaluateTransferCurveStage (TransferCurveStage stage, double value,
                                          const TransferCurveParameters& p)
 {
@@ -469,6 +541,8 @@ inline double evaluateOrderedTransferCurveStages (double input,
     auto value = input;
     for (const auto stage : order)
     {
+        // Every stage consumes the previous stage's output, so changing order
+        // changes both the input range and the final curve.
         if (! p.activeStages[static_cast<size_t> (stage)])
             continue;
         value = evaluateTransferCurveStage (stage, value, p);
@@ -476,6 +550,8 @@ inline double evaluateOrderedTransferCurveStages (double input,
                                      || stage == TransferCurveStage::sinusoid
                                      || stage == TransferCurveStage::clipping;
         if (prepared != nullptr && p.normalizeEveryStage && hasStageNormalizer)
+            // Only stages with prepared affine maps are normalized here; the
+            // Linear/E-L stages have no independent normalization coefficients.
             value = applyCurveNormalization (value,
                 prepared->stages[static_cast<size_t> (stage)]);
     }
@@ -493,10 +569,17 @@ inline double evaluatePreparedTransferCurve (double x, const PreparedTransferCur
     const auto& p = prepared.parameters;
     auto value = evaluateOrderedTransferCurveStages (x, p, &prepared);
     if (p.normalizeTC)
+        // Final normalization is after the complete ordered chain, including
+        // any per-stage maps applied above.
         value = applyCurveNormalization (value, prepared.finalCurve);
     return std::isfinite (value) ? value : x;
 }
 
+// ======================================================================================================
+// Range estimation and affine normalization support Normalize Final TC and
+// Normalize Multiple TC Stages. The estimator samples the curve, then refines
+// local extrema so narrow peaks are less likely to escape the normalization.
+// ======================================================================================================
 template <typename Function>
 inline std::pair<double, double> estimateTransferCurveRange (Function&& function,
                                                               const std::array<double, 10>& boundaries = {},
@@ -520,6 +603,8 @@ inline std::pair<double, double> estimateTransferCurveRange (Function&& function
         maximum = std::max (maximum, value);
     };
 
+    // First sample a uniform grid and explicit caller-supplied boundaries.
+    // The extra boundaries capture known knees that may fall between grid points.
     for (int i = 0; i <= sampleIntervals; ++i)
     {
         const auto x = -1.0 + 2.0 * static_cast<double> (i) / sampleIntervals;
@@ -530,6 +615,8 @@ inline std::pair<double, double> estimateTransferCurveRange (Function&& function
         if (boundaries[i] >= -1.0 && boundaries[i] <= 1.0)
             include (function (boundaries[i]));
 
+    // Refine each grid-local minimum/maximum with a bounded golden-section search.
+    // Refinement stays within neighboring grid samples, so each candidate remains local.
     constexpr auto goldenRatio = 0.6180339887498948482;
     for (int i = 1; i < sampleIntervals; ++i)
     {
@@ -594,6 +681,11 @@ inline CurveAffineNormalization makeCurveAffineNormalization (double minimum, do
     return { scale, offset };
 }
 
+// ======================================================================================================
+// The processor worker calls prepareTransferCurve() before publishing a curve;
+// it is deliberately absent from processBlock(). Tests/render workers may also
+// call it synchronously. It estimates per-stage ranges, then the final affine map.
+// ======================================================================================================
 inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters& p,
                                                     uint64_t generation = 0)
 {
@@ -601,6 +693,8 @@ inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters
     prepared.parameters = p;
     prepared.generation = generation;
 
+    // Build a callable prefix for the stages seen so far; each later stage can
+    // measure its range after the same preceding operations used at run time.
     auto allFinite = true;
     auto validOrder = isValidTransferCurveStageOrder (p.stageOrder)
         ? p.stageOrder : defaultTransferCurveStageOrder;
@@ -618,6 +712,8 @@ inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters
                                      || stage == TransferCurveStage::clipping;
         if (p.normalizeEveryStage && hasStageNormalizer)
         {
+            // Derive the affine map from this stage's output after all earlier
+            // stages; the resulting map is inserted into the prefix below.
             const auto range = estimateTransferCurveRange (stageOutput, {}, 0, &allFinite);
             prepared.normalizationDiagnostic |= ! allFinite;
             prepared.stages[static_cast<size_t> (stage)] =
@@ -633,6 +729,8 @@ inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters
         };
     }
 
+    // Final normalization sees the complete ordered chain, including any
+    // intermediate maps already captured by prefix.
     const auto combinedRange = estimateTransferCurveRange (prefix, {}, 0, &allFinite);
     prepared.normalizationDiagnostic |= ! allFinite;
     prepared.finalCurve = makeCurveAffineNormalization (combinedRange.first,
@@ -645,6 +743,11 @@ inline PreparedTransferCurve prepareTransferCurve (const TransferCurveParameters
     return prepared;
 }
 
+// ======================================================================================================
+// Deterministic RMS helpers estimate static transfer-curve compensation from
+// four fixed input amplitudes. This header-only calculation is distinct from the
+// processor worker's complete stateful reference render in PkDistDspKernel.cpp.
+// ======================================================================================================
 template <typename Function>
 inline double calculateTransferCurveGainUsing (const TransferCurveParameters& p,
                                                 Function&& evaluate)
@@ -659,6 +762,9 @@ inline double calculateTransferCurveGainUsing (const TransferCurveParameters& p,
     auto wetEnergy = 0.0;
     auto sampleCount = size_t { 0 };
 
+    // Fixed-seed noise makes the estimate repeatable and comparable across edits.
+    // Centering is unnecessary here because this helper estimates raw RMS; the
+    // full live-reference calculation separately removes each group's mean.
     for (const auto amplitude : rmsReferenceAmplitudes)
     {
         for (size_t i = 0; i < rmsReferenceSamplesPerAmplitude; ++i)

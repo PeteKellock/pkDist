@@ -12,35 +12,48 @@
 #include <thread>
 #include <vector>
 
+// ======================================================================================================
+// Exercises processor and editor integration under unusual buffer sizes and parameter settings. This suite
+// catches unsafe audio output and regressions in the host-facing controls without launching a DAW.
+// ======================================================================================================
+
 namespace
 {
-bool processOversizedBlock (PkDistAudioProcessor& processor, bool enableOversampling)
-{
-    if (enableOversampling)
-        processor.parameters.getParameter ("oversampling4x")->setValueNotifyingHost (1.0f);
+    // ======================================================================================================
+    // Test helpers build deterministic input blocks and check the processor's output for finite samples.
+    // ======================================================================================================
+    bool processOversizedBlock (PkDistAudioProcessor& processor, bool enableOversampling)
+    {
+        if (enableOversampling)
+            processor.parameters.getParameter ("oversampling4x")->setValueNotifyingHost (1.0f);
 
-    juce::AudioBuffer<float> buffer (2, 257);
-    for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
-        for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
-            buffer.setSample (channel, sample,
-                              0.25f * std::sin (0.03f * static_cast<float> (sample + channel)));
+        juce::AudioBuffer<float> buffer (2, 257);
+        for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+            for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+                buffer.setSample (channel, sample,
+                                  0.25f * std::sin (0.03f * static_cast<float> (sample + channel)));
 
-    juce::MidiBuffer midi;
-    processor.processBlock (buffer, midi);
+        juce::MidiBuffer midi;
+        processor.processBlock (buffer, midi);
 
-    for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
-        for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
-            if (! std::isfinite (buffer.getSample (channel, sample)))
-                return false;
+        for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+            for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+                if (! std::isfinite (buffer.getSample (channel, sample)))
+                    return false;
 
-    return true;
-}
-}
+        return true;
+    }
+} // namespace
 
+// ======================================================================================================
+// Runs the safety checks against a real processor instance and a JUCE-initialized editor environment.
+// ======================================================================================================
 int main()
 {
     juce::ScopedJuceInitialiser_GUI guiInitialiser;
     PkDistAudioProcessor processor;
+    // Check the registered control surface first: later checks assume these
+    // APVTS IDs and Linear native mappings exist.
     auto* linearPositionParameter = processor.parameters.getParameter ("linearPosition");
     if (std::abs (processor.parameters.getRawParameterValue ("linearPosition")->load() - 0.5f) > 1.0e-7f
         || std::abs (linearPositionParameter->convertFrom0to1 (0.0f) - 0.001f) > 1.0e-7f
@@ -75,6 +88,8 @@ int main()
 
     processor.prepareToPlay (48000.0, 64);
 
+    // Exercise both directions of shared bypass state. Host Bypass uses the
+    // opposite polarity to Plugin On, and bypass must preserve Amount.
     auto* bypassParameter = processor.getBypassParameter();
     auto* amountParameter = processor.parameters.getParameter ("amount");
     if (bypassParameter == nullptr || processor.getBypassParameter() != bypassParameter
@@ -149,6 +164,8 @@ int main()
     }
     bypassEditor.reset();
 
+    // Test blocks larger than prepareToPlay()'s nominal size in both modes;
+    // processBlock must subdivide them into the kernel's prepared chunks.
     if (! processOversizedBlock (processor, false)
         || ! processOversizedBlock (processor, true))
     {
@@ -156,6 +173,8 @@ int main()
         return 1;
     }
 
+    // Manual knee controls select two-segment mode; segment/max-deviation
+    // edits request random mode and fraction generation from the worker.
     const auto setLinearParameter = [&processor] (const char* id, float value)
     {
         auto* parameter = processor.parameters.getParameter (id);
@@ -188,6 +207,8 @@ int main()
         return 6;
     }
 
+    // Poll with a deadline because worker rendering is asynchronous; a parameter
+    // callback does not mean its prepared snapshot is already available.
     const auto waitForFractions = [&processor] (const std::array<double, 7>& initial)
     {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (2);
@@ -238,6 +259,8 @@ int main()
         return 9;
     }
 
+    // Host session state includes custom Linear mode/fractions, Active flags,
+    // and the complete Stage Order alongside registered APVTS values.
     linearSnapshot = processor.getTransferCurveParameters();
     auto persistedOrder = defaultTransferCurveStageOrder;
     if (! parseTransferCurveStageOrder ("CSPELF", persistedOrder)
@@ -285,6 +308,8 @@ int main()
         || oldStateTarget.getTransferCurveParameters().filterSlopeDbPerOctave != 6)
         return 83;
 
+    // Compare worker output with an independent complete-wet reference, then
+    // repeat after detector, oversampling, and DC settings change.
     processor.parameters.getParameter ("rmsNormalize")->setValueNotifyingHost (1.0f);
     processOversizedBlock (processor, false);
     const auto referenceParameters = processor.getTransferCurveParameters();
@@ -333,6 +358,11 @@ int main()
         return 12;
     }
 
+    // The remaining checks cover host ranges and editor integration: value
+    // mappings, editable labels, stage controls, and resize-safe layout bounds.
+    // --- Validate parameter mappings and construct the real editor. ---
+    // These checks cover GUI-facing JUCE ranges and attachments separately
+    // from the DSP block tests at the start of main().
     PkDistAudioProcessor uiProcessor;
     for (const auto* id : { "normalizeTC", "normalizeEveryStage" })
         if (uiProcessor.parameters.getParameter (id) == nullptr)
@@ -381,6 +411,8 @@ int main()
         return 61;
     }
 
+    // Drive the same parameters through the host API. The listener must enforce
+    // Release >= Attack even when no slider callback is involved.
     PkDistAudioProcessor hostAutomationProcessor;
     const auto setHostAutomationValue = [&hostAutomationProcessor] (
         const char* parameterID, float value)
@@ -402,6 +434,8 @@ int main()
                       "compansionReleaseMs")->load() - 5.0f) > 1.0e-4f)
         return 82;
 
+    // Logarithmic parameter mapping is checked at representative host positions
+    // so both endpoints and inverse conversion are covered.
     auto* frequencyParameter = uiProcessor.parameters.getParameter ("frequency");
     if (std::abs (frequencyParameter->convertFrom0to1 (0.0f) - 0.1f) > 1.0e-6f
         || std::abs (frequencyParameter->convertFrom0to1 (1.0f / 3.0f) - 1.0f) > 1.0e-5f
@@ -428,6 +462,8 @@ int main()
         }
     }
 
+    // Prepare non-default Linear values before editor construction; attachments
+    // should initialize from APVTS rather than overwrite these host values.
     auto* positionParameter = uiProcessor.parameters.getParameter ("linearPosition");
     positionParameter->setValueNotifyingHost (positionParameter->convertTo0to1 (0.75f));
     auto* deviationParameter = uiProcessor.parameters.getParameter ("linearDeviation");
@@ -437,8 +473,11 @@ int main()
     auto* maxDeviationParameter = uiProcessor.parameters.getParameter ("linearMaxDeviation");
     maxDeviationParameter->setValueNotifyingHost (maxDeviationParameter->convertTo0to1 (0.5f));
 
+    // The editor is created exactly as a host would request it. Find helpers
+    // below inspect its child Components by stable names without pixel capture.
     std::unique_ptr<juce::AudioProcessorEditor> editor (uiProcessor.createEditor());
     const auto findEditableValue = [&editor] (const juce::String& name) -> EditableValueLabel*
+    // --- Check default stage geometry and measured slider/readout columns. ---
     {
         for (auto index = 0; index < editor->getNumChildComponents(); ++index)
             if (auto* label = dynamic_cast<EditableValueLabel*> (editor->getChildComponent (index));
@@ -592,6 +631,8 @@ int main()
     depthValue->cancelCurrentEntryAndClose();
     depthParameter->setValueNotifyingHost (depthParameter->convertTo0to1 (0.0f));
 
+    // This reusable geometry assertion is run at the default and enlarged sizes.
+    // It checks overlap, required labels, and readout/track fit as one layout contract.
     const auto hasOptionsLayout = [&]
     {
         auto* oversampling = findToggle ("Oversampling 4x");
@@ -887,6 +928,8 @@ int main()
         std::cerr << "Options labels or three-row layout are incorrect.\n";
         return 63;
     }
+    // Order actions must preserve Active and continuous curve parameters while
+    // updating the one complete permutation value and its editor field.
     auto* resetOrderButton = findNamedButton ("resetSequence");
     auto* randOrderButton = findNamedButton ("randomizeSequence");
     auto testOrder = defaultTransferCurveStageOrder;
@@ -925,6 +968,9 @@ int main()
         return 64;
     }
 
+    // --- Exercise editable labels as a second route into attached parameters. ---
+    // Enter applies a value while leaving the inline editor open; commit then
+    // closes it, and cancel restores the last accepted display string.
     constexpr std::array<const char*, 15> displayedParameterIDs
         { "a1", "a2", "a3", "a4", "a5", "depth", "frequency", "phase",
           "singleCurve", "splitCurve", "upperHalfReversal", "lowerHalfReversal",
@@ -965,6 +1011,8 @@ int main()
         parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
     };
 
+    // Attack and Release have a logarithmic pointer mapping, but typed values
+    // remain native milliseconds and are corrected by the processor listener.
     auto* attackSlider = findSlider ("compansionAttackMs");
     auto* releaseSlider = findSlider ("compansionReleaseMs");
     auto* releaseValue = findEditableValue ("compansionReleaseMs");
@@ -1019,6 +1067,8 @@ int main()
         return 70;
     compansionRatioSlider->setValue (0.0, juce::sendNotificationSync);
 
+    // Prepared curve updates are asynchronous. Poll a generation predicate with
+    // a deadline instead of assuming a parameter notification means DSP is ready.
     const auto waitForPrepared = [&uiProcessor] (const auto& predicate)
     {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds (3);
@@ -1070,6 +1120,8 @@ int main()
         return 53;
     }
 
+    // Host session state is a separate serialization route from .pkdist files.
+    // Restore into a new processor and verify both APVTS and custom state.
     juce::MemoryBlock savedNormalizationState;
     uiProcessor.getStateInformation (savedNormalizationState);
     PkDistAudioProcessor restoredNormalizationProcessor;
@@ -1085,6 +1137,8 @@ int main()
                 "compansionReleaseMs")->load() - 456.789f) > 1.0e-3f)
         return 54;
 
+    // Remove newer properties to emulate an older saved host session. Missing
+    // controls should take their documented defaults after ValueTree restore.
     auto oldState = uiProcessor.parameters.copyState();
     for (int i = oldState.getNumChildren() - 1; i >= 0; --i)
     {

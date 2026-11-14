@@ -6,251 +6,273 @@
 #include <limits>
 #include <vector>
 
+// ======================================================================================================
+// Tests the level-independence compansion path in the DSP kernel, including steady-state gain and smooth
+// transitions when its controls or oversampling mode change.
+// ======================================================================================================
+
 namespace
 {
-bool close (double a, double b, double tolerance)
-{
-    return std::abs (a - b) <= tolerance;
-}
-
-std::vector<float> renderIdentity (double independence, bool oversampling,
-                                   double attackMilliseconds = 5.0,
-                                   double releaseMilliseconds = 150.0)
-{
-    constexpr double sampleRate = 48000.0;
-    constexpr int blockSize = 64;
-    PkDistDspTargets targets;
-    targets.amount = 1.0f;
-    targets.compansion.levelIndependence = independence;
-    targets.compansion.attackMilliseconds = attackMilliseconds;
-    targets.compansion.releaseMilliseconds = releaseMilliseconds;
-    targets.oversamplingEnabled = oversampling;
-    targets.preparedCurve = prepareTransferCurve (targets.curve);
-
-    PkDistDspKernel kernel;
-    kernel.prepare (sampleRate, blockSize, 2, targets);
-    std::vector<float> output;
-    output.reserve (static_cast<size_t> (sampleRate));
-    for (int block = 0; block < static_cast<int> (sampleRate) / blockSize; ++block)
+    // ======================================================================================================
+    // Rendering and measurement helpers create repeatable signals for the envelope and transition checks.
+    // ======================================================================================================
+    bool close (double a, double b, double tolerance)
     {
-        juce::AudioBuffer<float> buffer (2, blockSize);
-        for (int i = 0; i < blockSize; ++i)
+        return std::abs (a - b) <= tolerance;
+    }
+
+    std::vector<float> renderIdentity (double independence, bool oversampling,
+                                       double attackMilliseconds = 5.0,
+                                       double releaseMilliseconds = 150.0)
+    {
+        // Identity shaping makes output changes attributable to compansion and
+        // latency alignment rather than nonlinear curve stages.
+        constexpr double sampleRate = 48000.0;
+        constexpr int blockSize = 64;
+        PkDistDspTargets targets;
+        targets.amount = 1.0f;
+        targets.compansion.levelIndependence = independence;
+        targets.compansion.attackMilliseconds = attackMilliseconds;
+        targets.compansion.releaseMilliseconds = releaseMilliseconds;
+        targets.oversamplingEnabled = oversampling;
+        targets.preparedCurve = prepareTransferCurve (targets.curve);
+
+        PkDistDspKernel kernel;
+        kernel.prepare (sampleRate, blockSize, 2, targets);
+        std::vector<float> output;
+        output.reserve (static_cast<size_t> (sampleRate));
+        for (int block = 0; block < static_cast<int> (sampleRate) / blockSize; ++block)
         {
-            buffer.setSample (0, i, 0.2f);
-            buffer.setSample (1, i, -0.1f);
+            juce::AudioBuffer<float> buffer (2, blockSize);
+            for (int i = 0; i < blockSize; ++i)
+            {
+                buffer.setSample (0, i, 0.2f);
+                buffer.setSample (1, i, -0.1f);
+            }
+            kernel.process (buffer, 2, targets);
+            for (int i = 0; i < blockSize; ++i)
+                output.push_back (buffer.getSample (0, i));
         }
-        kernel.process (buffer, 2, targets);
-        for (int i = 0; i < blockSize; ++i)
-            output.push_back (buffer.getSample (0, i));
+        return output;
     }
-    return output;
-}
 
-bool offsetSilenceRemainsFinite()
-{
-    PkDistDspTargets targets;
-    targets.amount = 1.0f;
-    targets.compansion.levelIndependence = 1.0;
-    targets.curve.linearDeviation = 0.5;
-    targets.preparedCurve = prepareTransferCurve (targets.curve);
-    PkDistDspKernel kernel;
-    kernel.prepare (48000.0, 64, 2, targets);
-    auto sawOffset = false;
-    for (int block = 0; block < 4; ++block)
+    bool offsetSilenceRemainsFinite()
     {
-        juce::AudioBuffer<float> buffer (2, 64);
-        kernel.process (buffer, 2, targets);
-        for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+        PkDistDspTargets targets;
+        targets.amount = 1.0f;
+        targets.compansion.levelIndependence = 1.0;
+        targets.curve.linearDeviation = 0.5;
+        targets.preparedCurve = prepareTransferCurve (targets.curve);
+        PkDistDspKernel kernel;
+        kernel.prepare (48000.0, 64, 2, targets);
+        auto sawOffset = false;
+        for (int block = 0; block < 4; ++block)
         {
-            const auto value = buffer.getSample (0, sample);
-            if (! std::isfinite (value))
-                return false;
-            sawOffset |= std::abs (value) > 1.0e-5f;
+            juce::AudioBuffer<float> buffer (2, 64);
+            kernel.process (buffer, 2, targets);
+            for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+            {
+                const auto value = buffer.getSample (0, sample);
+                if (! std::isfinite (value))
+                    return false;
+                sawOffset |= std::abs (value) > 1.0e-5f;
+            }
         }
-    }
-    return sawOffset;
-}
-
-bool sequenceTransitionIsSmooth (bool normalizeCurve)
-{
-    constexpr int blockSize = 64;
-    PkDistDspTargets targets;
-    targets.amount = 1.0f;
-    targets.curve.a1 = 0.65;
-    targets.curve.a2 = 0.48;
-    targets.curve.a3 = -0.21;
-    targets.curve.depth = 0.62;
-    targets.curve.frequency = 0.8;
-    targets.curve.clippingAmount = 0.3;
-    targets.curve.threshold = 0.4;
-    targets.curve.normalizeTC = normalizeCurve;
-    targets.curve.normalizeEveryStage = normalizeCurve;
-    targets.preparedCurve = prepareTransferCurve (targets.curve, 1);
-    const auto input = 0.57;
-    const auto oldOutput = evaluatePreparedTransferCurve (input, targets.preparedCurve);
-
-    PkDistDspKernel kernel;
-    kernel.prepare (48000.0, blockSize, 2, targets);
-    for (int block = 0; block < 100; ++block)
-    {
-        juce::AudioBuffer<float> buffer (2, blockSize);
-        for (int sample = 0; sample < blockSize; ++sample)
-            buffer.setSample (0, sample, static_cast<float> (input));
-        kernel.process (buffer, 1, targets);
+        return sawOffset;
     }
 
-    auto changedOrder = defaultTransferCurveStageOrder;
-    if (! parseTransferCurveStageOrder ("CSPELF", changedOrder))
-        return false;
-    targets.curve.stageOrder = changedOrder;
-    targets.preparedCurve = prepareTransferCurve (targets.curve, 2);
-    const auto newOutput = evaluatePreparedTransferCurve (input, targets.preparedCurve);
-    if (std::abs (newOutput - oldOutput) < 0.001)
+    bool sequenceTransitionIsSmooth (bool normalizeCurve)
     {
-        std::cerr << "Sequence output difference too small: old=" << oldOutput
-                  << " new=" << newOutput << " normalized=" << normalizeCurve << '\n';
-        return false;
-    }
+        // Warm the old order to steady state, then change the prepared snapshot
+        // and check that the first block moves toward the new output smoothly.
+        constexpr int blockSize = 64;
+        PkDistDspTargets targets;
+        targets.amount = 1.0f;
+        targets.curve.a1 = 0.65;
+        targets.curve.a2 = 0.48;
+        targets.curve.a3 = -0.21;
+        targets.curve.depth = 0.62;
+        targets.curve.frequency = 0.8;
+        targets.curve.clippingAmount = 0.3;
+        targets.curve.threshold = 0.4;
+        targets.curve.normalizeTC = normalizeCurve;
+        targets.curve.normalizeEveryStage = normalizeCurve;
+        targets.preparedCurve = prepareTransferCurve (targets.curve, 1);
+        const auto input = 0.57;
+        const auto oldOutput = evaluatePreparedTransferCurve (input, targets.preparedCurve);
 
-    juce::AudioBuffer<float> transition (2, blockSize);
-    for (int sample = 0; sample < blockSize; ++sample)
-        transition.setSample (0, sample, static_cast<float> (input));
-    kernel.process (transition, 1, targets);
-    const auto first = transition.getSample (0, 0);
-    const auto last = transition.getSample (0, blockSize - 1);
-    const auto smooth = std::abs (first - oldOutput) < std::abs (newOutput - oldOutput) * 0.2
-        && std::abs (last - newOutput) < std::abs (first - newOutput);
-    if (! smooth)
-        std::cerr << "Transition values: old=" << oldOutput << " new=" << newOutput
-                  << " first=" << first << " last=" << last << " normalized="
-                  << normalizeCurve << '\n';
-    return smooth;
-}
-
-bool activationTransitionIsSmooth (bool normalizeCurve, bool oversampling)
-{
-    constexpr int blockSize = 64;
-    PkDistDspTargets targets;
-    targets.amount = 1.0f;
-    targets.oversamplingEnabled = oversampling;
-    targets.curve.a1 = 0.65;
-    targets.curve.a2 = 0.48;
-    targets.curve.a3 = -0.21;
-    targets.curve.depth = 0.62;
-    targets.curve.frequency = 0.8;
-    targets.curve.clippingAmount = 0.3;
-    targets.curve.threshold = 0.4;
-    targets.curve.normalizeTC = normalizeCurve;
-    targets.curve.normalizeEveryStage = normalizeCurve;
-    targets.preparedCurve = prepareTransferCurve (targets.curve, 1);
-    const auto input = 0.57;
-    const auto oldOutput = evaluatePreparedTransferCurve (input, targets.preparedCurve);
-
-    PkDistDspKernel kernel;
-    kernel.prepare (48000.0, blockSize, 2, targets);
-    for (int block = 0; block < 100; ++block)
-    {
-        juce::AudioBuffer<float> buffer (2, blockSize);
-        for (int sample = 0; sample < blockSize; ++sample)
-            buffer.setSample (0, sample, static_cast<float> (input));
-        kernel.process (buffer, 1, targets);
-    }
-
-    targets.curve.activeStages[static_cast<size_t> (TransferCurveStage::polynomial)] = false;
-    targets.preparedCurve = prepareTransferCurve (targets.curve, 2);
-    const auto newOutput = evaluatePreparedTransferCurve (input, targets.preparedCurve);
-    if (std::abs (newOutput - oldOutput) < 0.001)
-        return false;
-
-    juce::AudioBuffer<float> transition (2, blockSize);
-    for (int sample = 0; sample < blockSize; ++sample)
-        transition.setSample (0, sample, static_cast<float> (input));
-    kernel.process (transition, 1, targets);
-    const auto first = transition.getSample (0, 0);
-    const auto last = transition.getSample (0, blockSize - 1);
-    return std::abs (first - oldOutput) < std::abs (newOutput - oldOutput) * 0.2
-        && std::abs (last - newOutput) < std::abs (first - newOutput);
-}
-
-float renderWithRmsGain (bool normalizeTC, bool normalizeEveryStage)
-{
-    constexpr int blockSize = 64;
-    PkDistDspTargets targets;
-    targets.amount = 1.0f;
-    targets.normalizationGain = 1.5f;
-    targets.curve.normalizeTC = normalizeTC;
-    targets.curve.normalizeEveryStage = normalizeEveryStage;
-    targets.preparedCurve = prepareTransferCurve (targets.curve);
-    targets.preparedCurve.rmsGain = 1.5;
-
-    PkDistDspKernel kernel;
-    kernel.prepare (48000.0, blockSize, 2, targets);
-    auto last = 0.0f;
-    for (int block = 0; block < 16; ++block)
-    {
-        juce::AudioBuffer<float> buffer (2, blockSize);
-        for (int sample = 0; sample < blockSize; ++sample)
+        PkDistDspKernel kernel;
+        kernel.prepare (48000.0, blockSize, 2, targets);
+        for (int block = 0; block < 100; ++block)
         {
-            buffer.setSample (0, sample, 0.1f);
-            buffer.setSample (1, sample, -0.1f);
+            juce::AudioBuffer<float> buffer (2, blockSize);
+            for (int sample = 0; sample < blockSize; ++sample)
+                buffer.setSample (0, sample, static_cast<float> (input));
+            kernel.process (buffer, 1, targets);
         }
-        kernel.process (buffer, 2, targets);
-        last = buffer.getSample (0, blockSize - 1);
-    }
-    return last;
-}
 
-bool rmsCurveTransitionKeepsMatchedLevel (bool oversampling)
-{
-    constexpr int blockSize = 64;
-    PkDistDspTargets targets;
-    targets.amount = 1.0f;
-    targets.oversamplingEnabled = oversampling;
-    targets.curve.a1 = 0.5;
-    targets.curve.rmsNormalize = true;
-    targets.preparedCurve = prepareTransferCurve (targets.curve, 1);
-    targets.normalizationGain = 1.0f;
-
-    PkDistDspKernel kernel;
-    kernel.prepare (48000.0, blockSize, 1, targets);
-    for (int block = 0; block < 64; ++block)
-    {
-        juce::AudioBuffer<float> buffer (1, blockSize);
-        for (int sample = 0; sample < blockSize; ++sample)
-            buffer.setSample (0, sample, 0.2f);
-        kernel.process (buffer, 1, targets);
-    }
-
-    targets.curve.a1 = 1.0;
-    targets.preparedCurve = prepareTransferCurve (targets.curve, 2);
-    targets.preparedCurve.rmsGain = 0.5;
-    targets.normalizationGain = 0.5f;
-    const auto expectedSteadyOutput = evaluatePreparedTransferCurve (
-        0.2, targets.preparedCurve) * targets.normalizationGain;
-    auto maximumValue = -10.0;
-    auto finalValue = 0.0;
-    for (int block = 0; block < 30; ++block)
-    {
-        juce::AudioBuffer<float> buffer (1, blockSize);
-        for (int sample = 0; sample < blockSize; ++sample)
-            buffer.setSample (0, sample, 0.2f);
-        kernel.process (buffer, 1, targets);
-        for (int sample = 0; sample < blockSize; ++sample)
+        auto changedOrder = defaultTransferCurveStageOrder;
+        if (! parseTransferCurveStageOrder ("CSPELF", changedOrder))
+            return false;
+        targets.curve.stageOrder = changedOrder;
+        targets.preparedCurve = prepareTransferCurve (targets.curve, 2);
+        const auto newOutput = evaluatePreparedTransferCurve (input, targets.preparedCurve);
+        if (std::abs (newOutput - oldOutput) < 0.001)
         {
-            maximumValue = std::max (maximumValue,
-                static_cast<double> (buffer.getSample (0, sample)));
-            if (! std::isfinite (buffer.getSample (0, sample)))
-                return false;
+            std::cerr << "Sequence output difference too small: old=" << oldOutput
+                      << " new=" << newOutput << " normalized=" << normalizeCurve << '\n';
+            return false;
         }
-        finalValue = buffer.getSample (0, blockSize - 1);
-    }
-    return maximumValue <= expectedSteadyOutput * 1.01 + 1.0e-4
-        && std::abs (finalValue - expectedSteadyOutput) < 1.0e-3;
-}
-}
 
+        juce::AudioBuffer<float> transition (2, blockSize);
+        for (int sample = 0; sample < blockSize; ++sample)
+            transition.setSample (0, sample, static_cast<float> (input));
+        kernel.process (transition, 1, targets);
+        const auto first = transition.getSample (0, 0);
+        const auto last = transition.getSample (0, blockSize - 1);
+        const auto smooth = std::abs (first - oldOutput) < std::abs (newOutput - oldOutput) * 0.2
+            && std::abs (last - newOutput) < std::abs (first - newOutput);
+        if (! smooth)
+            std::cerr << "Transition values: old=" << oldOutput << " new=" << newOutput
+                      << " first=" << first << " last=" << last << " normalized="
+                      << normalizeCurve << '\n';
+        return smooth;
+    }
+
+    bool activationTransitionIsSmooth (bool normalizeCurve, bool oversampling)
+    {
+        // This repeats the order transition check for an Active-flag change,
+        // including a 4x path where both oversampled kernels must track state.
+        constexpr int blockSize = 64;
+        PkDistDspTargets targets;
+        targets.amount = 1.0f;
+        targets.oversamplingEnabled = oversampling;
+        targets.curve.a1 = 0.65;
+        targets.curve.a2 = 0.48;
+        targets.curve.a3 = -0.21;
+        targets.curve.depth = 0.62;
+        targets.curve.frequency = 0.8;
+        targets.curve.clippingAmount = 0.3;
+        targets.curve.threshold = 0.4;
+        targets.curve.normalizeTC = normalizeCurve;
+        targets.curve.normalizeEveryStage = normalizeCurve;
+        targets.preparedCurve = prepareTransferCurve (targets.curve, 1);
+        const auto input = 0.57;
+        const auto oldOutput = evaluatePreparedTransferCurve (input, targets.preparedCurve);
+
+        PkDistDspKernel kernel;
+        kernel.prepare (48000.0, blockSize, 2, targets);
+        for (int block = 0; block < 100; ++block)
+        {
+            juce::AudioBuffer<float> buffer (2, blockSize);
+            for (int sample = 0; sample < blockSize; ++sample)
+                buffer.setSample (0, sample, static_cast<float> (input));
+            kernel.process (buffer, 1, targets);
+        }
+
+        targets.curve.activeStages[static_cast<size_t> (TransferCurveStage::polynomial)] = false;
+        targets.preparedCurve = prepareTransferCurve (targets.curve, 2);
+        const auto newOutput = evaluatePreparedTransferCurve (input, targets.preparedCurve);
+        if (std::abs (newOutput - oldOutput) < 0.001)
+            return false;
+
+        juce::AudioBuffer<float> transition (2, blockSize);
+        for (int sample = 0; sample < blockSize; ++sample)
+            transition.setSample (0, sample, static_cast<float> (input));
+        kernel.process (transition, 1, targets);
+        const auto first = transition.getSample (0, 0);
+        const auto last = transition.getSample (0, blockSize - 1);
+        return std::abs (first - oldOutput) < std::abs (newOutput - oldOutput) * 0.2
+            && std::abs (last - newOutput) < std::abs (first - newOutput);
+    }
+
+    float renderWithRmsGain (bool normalizeTC, bool normalizeEveryStage)
+    {
+        constexpr int blockSize = 64;
+        PkDistDspTargets targets;
+        targets.amount = 1.0f;
+        targets.normalizationGain = 1.5f;
+        targets.curve.normalizeTC = normalizeTC;
+        targets.curve.normalizeEveryStage = normalizeEveryStage;
+        targets.preparedCurve = prepareTransferCurve (targets.curve);
+        targets.preparedCurve.rmsGain = 1.5;
+
+        PkDistDspKernel kernel;
+        kernel.prepare (48000.0, blockSize, 2, targets);
+        auto last = 0.0f;
+        for (int block = 0; block < 16; ++block)
+        {
+            juce::AudioBuffer<float> buffer (2, blockSize);
+            for (int sample = 0; sample < blockSize; ++sample)
+            {
+                buffer.setSample (0, sample, 0.1f);
+                buffer.setSample (1, sample, -0.1f);
+            }
+            kernel.process (buffer, 2, targets);
+            last = buffer.getSample (0, blockSize - 1);
+        }
+        return last;
+    }
+
+    bool rmsCurveTransitionKeepsMatchedLevel (bool oversampling)
+    {
+        // Change both curve and RMS gain together. During the fade, each curve
+        // must use its own matching gain instead of mixing mismatched levels.
+        constexpr int blockSize = 64;
+        PkDistDspTargets targets;
+        targets.amount = 1.0f;
+        targets.oversamplingEnabled = oversampling;
+        targets.curve.a1 = 0.5;
+        targets.curve.rmsNormalize = true;
+        targets.preparedCurve = prepareTransferCurve (targets.curve, 1);
+        targets.normalizationGain = 1.0f;
+
+        PkDistDspKernel kernel;
+        kernel.prepare (48000.0, blockSize, 1, targets);
+        for (int block = 0; block < 64; ++block)
+        {
+            juce::AudioBuffer<float> buffer (1, blockSize);
+            for (int sample = 0; sample < blockSize; ++sample)
+                buffer.setSample (0, sample, 0.2f);
+            kernel.process (buffer, 1, targets);
+        }
+
+        targets.curve.a1 = 1.0;
+        targets.preparedCurve = prepareTransferCurve (targets.curve, 2);
+        targets.preparedCurve.rmsGain = 0.5;
+        targets.normalizationGain = 0.5f;
+        const auto expectedSteadyOutput = evaluatePreparedTransferCurve (
+            0.2, targets.preparedCurve) * targets.normalizationGain;
+        auto maximumValue = -10.0;
+        auto finalValue = 0.0;
+        for (int block = 0; block < 30; ++block)
+        {
+            juce::AudioBuffer<float> buffer (1, blockSize);
+            for (int sample = 0; sample < blockSize; ++sample)
+                buffer.setSample (0, sample, 0.2f);
+            kernel.process (buffer, 1, targets);
+            for (int sample = 0; sample < blockSize; ++sample)
+            {
+                maximumValue = std::max (maximumValue,
+                    static_cast<double> (buffer.getSample (0, sample)));
+                if (! std::isfinite (buffer.getSample (0, sample)))
+                    return false;
+            }
+            finalValue = buffer.getSample (0, blockSize - 1);
+        }
+        return maximumValue <= expectedSteadyOutput * 1.01 + 1.0e-4
+            && std::abs (finalValue - expectedSteadyOutput) < 1.0e-3;
+    }
+} // namespace
+
+// ======================================================================================================
+// Runs compansion mapping, envelope response, and transition assertions using prepared DSP kernels.
+// ======================================================================================================
 int main()
 {
+    // --- Check curve/order transitions before testing envelope arithmetic. ---
+    // These renders exercise the same two-bank handoff used by live DSP when a
+    // prepared curve, Active flag, or normalization gain changes.
     const auto normalSequenceSmooth = sequenceTransitionIsSmooth (false);
     const auto normalizedSequenceSmooth = sequenceTransitionIsSmooth (true);
     const auto normalActivationSmooth = activationTransitionIsSmooth (false, false);
@@ -276,6 +298,8 @@ int main()
         std::cerr << "Stage sequence or activation changes were not smoothly crossfaded.\n";
         return 90;
     }
+    // --- Verify native milliseconds map to the expected per-sample coefficients. ---
+    // At 48 kHz, 5 ms spans 240 samples and 150 ms spans 7200 samples.
     const auto attack = compansionEnvelopeCoefficient (5.0, 48000.0);
     const auto release = compansionEnvelopeCoefficient (150.0, 48000.0);
     const auto minimumRelease = compansionEnvelopeCoefficient (1.0, 48000.0);
@@ -292,6 +316,9 @@ int main()
         return 1;
     }
 
+    // --- Check the ratio control and the envelope's bounded gain law. ---
+    // Endpoints are explicit (1:1 and 32:1); interior points test monotonicity
+    // and the inverse mapping used when a user types a ratio into the GUI.
     CompansionEnvelope envelope;
     const auto unity = envelope.nextGain (0.4, 0.0, attack, release);
     if (unity != 1.0f || ! std::isfinite (unity))
@@ -378,6 +405,9 @@ int main()
         return 6;
     }
 
+    // --- Confirm gain compensation cancels on an identity transfer curve. ---
+    // Compare after the kernel's alignment startup so only steady behavior is
+    // measured, then repeat with oversampling and optional RMS gain enabled.
     const auto plain = renderIdentity (0.0, false);
     const auto compensated = renderIdentity (1.0, false);
     auto maxIdentityError = 0.0;
