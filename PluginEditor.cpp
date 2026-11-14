@@ -1531,9 +1531,7 @@ void PkDistAudioProcessorEditor::resized()
     const auto stageOrderX = optionsArea.getX() + optionsGroupWidth + optionsToStageGap;
     const auto compansionClusterX = stageOrderX + stageOrderGroupWidth + stageToLevelGap;
     const auto globalButtonsX = stageOrderX + (stageOrderGroupWidth - globalButtonsWidth) / 2;
-    const auto originalLowerRowY = toggleY + sectionButtonHeight + ui (7) + ui (6);
-    const auto globalButtonsY = toggleY;
-    const auto sequenceY = originalLowerRowY + 8;
+    const auto globalButtonsY = toggleY + 5;
     const auto compansionLabelWidth = ui (180);
     const auto compansionValueWidth = ui (82);
     const auto compansionColumnGap = ui (6);
@@ -1550,6 +1548,11 @@ void PkDistAudioProcessorEditor::resized()
         row.removeFromRight (compansionColumnGap);
         compansionSliders[i].setBounds (row.reduced (0, ui (4)));
     }
+    const auto bottomOptionsCentreY = (rmsToggle.getBounds().getCentreY()
+        + dcToggle.getBounds().getCentreY()
+        + compansionSliders[2].getBounds().getCentreY()
+        + compansionSliders[2].getBounds().getCentreY()) / 4;
+    const auto sequenceY = bottomOptionsCentreY - sectionButtonHeight / 2;
     const auto presetSpaceLeft = compansionValueLabels[0].getRight();
     const auto presetSpaceRight = optionsPanelBounds.getRight() - ui (2);
     const auto presetButtonsX = presetSpaceLeft
