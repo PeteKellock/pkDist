@@ -12,6 +12,11 @@ At the time these instructions were updated (2026-10-29):
 
 These are a dated repository snapshot, not permanent requirements. Check Git before each task and preserve existing user changes.
 
+## Shared working folders
+
+- Names beginning with `_` are shared working folders. Both Pete and Codex may add or edit files there. Expect manual edits and preserve them when making changes. Examples include `_Presets/`, `_Design_Specs/`, `_Test Results/`, and `_User Manual/`.
+- Names without a leading `_` are Codex-managed. Pete generally leaves their contents to Codex. Apply the scope of each task and normal Git instructions when working in them.
+
 ## Project layout and build
 
 - C++17, JUCE, and CMake are used. `CMakeLists.txt` expects JUCE at `../JUCE` relative to the project root.
