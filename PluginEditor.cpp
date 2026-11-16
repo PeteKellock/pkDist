@@ -998,10 +998,18 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     loadButton.setButtonText ("Load Preset");
     saveButton.setName ("savePreset");
     loadButton.setName ("loadPreset");
+    loadedPresetNameLabel.setName ("loadedPresetName");
+    loadedPresetNameLabel.setJustificationType (juce::Justification::centredLeft);
+    loadedPresetNameLabel.setBorderSize ({ 0, 0, 0, 0 });
+    loadedPresetNameLabel.setFont (compansionValueLabels[0].getFont());
+    loadedPresetNameLabel.setColour (juce::Label::textColourId, juce::Colour (0xffb9bcc0));
+    loadedPresetNameLabel.setText ("No preset loaded", juce::dontSendNotification);
     saveButton.onClick = [this] { showPresetDialog (true); };
     loadButton.onClick = [this] { showPresetDialog (false); };
     addAndMakeVisible (saveButton);
     addAndMakeVisible (loadButton);
+    addAndMakeVisible (loadedPresetNameLabel);
+    setLoadedPresetName (pluginProcessor.getLastLoadedPresetName());
     dspLoadLabel.setText ("DSP Load: 0.0%", juce::dontSendNotification);
     dspLoadLabel.setName ("dspLoadReadout");
     dspLoadLabel.setJustificationType (juce::Justification::centredLeft);
@@ -1215,7 +1223,7 @@ PkDistAudioProcessorEditor::PkDistAudioProcessorEditor (PkDistAudioProcessor& au
     randomizeButton.onClick = [this, randomizeSlider, randomizeLinearSection]
     {
         // Keep the batch open across all sliders and Linear's custom fractions.
-        pluginProcessor.beginRandomizationUpdate();
+        pluginProcessor.beginRandomizationUpdate (true);
         for (size_t i = 0; i < sliders.size(); ++i)
             randomizeSlider (sliders[i], parameterMinimums[i],
                              parameterMaximums[i], parameterSteps[i]);
@@ -1312,12 +1320,30 @@ void PkDistAudioProcessorEditor::showPresetDialog (bool saving)
         }
 
         if (succeeded)
+        {
             rememberPresetDialogFolder (target.getParentDirectory());
+            // This display metadata is part of the host patch state: record the
+            // filename after either successful preset action so the next patch
+            // save restores exactly the name visible in the editor.
+            safeThis->pluginProcessor.setLastLoadedPresetName (
+                target.getFileNameWithoutExtension());
+        }
         else
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
                 saving ? "Could not save preset" : "Could not load preset", error);
         safeThis->presetFileChooser.reset();
     });
+}
+
+void PkDistAudioProcessorEditor::setLoadedPresetName (const juce::String& name)
+{
+    const auto hasPresetName = name.isNotEmpty();
+    loadedPresetNameLabel.setColour (juce::Label::textColourId,
+        hasPresetName
+            ? compansionValueLabels[0].findColour (juce::Label::textColourId)
+            : juce::Colour (0xffb9bcc0));
+    loadedPresetNameLabel.setText (hasPresetName ? name : "No preset loaded",
+                                   juce::dontSendNotification);
 }
 
 // ======================================================================================================
@@ -1742,8 +1768,14 @@ void PkDistAudioProcessorEditor::resized()
     const auto stageOrderGroupWidth = juce::jmax (sequenceControlsWidth, globalButtonsWidth);
     const auto optionsGroupWidth = secondColumnX + secondColumnWidth - optionsArea.getX();
     const auto compansionClusterWidth = ui (440);
-    const auto presetLayoutWidth = ui (100);
-    const auto presetButtonWidth = ui (160);
+    const auto presetButtonGap = ui (10);
+    const juce::Font presetButtonFont (juce::FontOptions (uiFont (19.0f)));
+    const auto presetButtonTextWidth = juce::roundToInt (std::max (
+        juce::GlyphArrangement::getStringWidth (presetButtonFont, "Save Preset"),
+        juce::GlyphArrangement::getStringWidth (presetButtonFont, "Load Preset")));
+    const auto presetButtonWidth = presetButtonTextWidth + ui (24);
+    const auto presetPairWidth = 2 * presetButtonWidth + presetButtonGap;
+    const auto presetLayoutWidth = presetPairWidth;
     const auto panelRightInset = ui (50);
     const auto freeWidth = optionsArea.getWidth() - panelRightInset - optionsGroupWidth
         - stageOrderGroupWidth - compansionClusterWidth - presetLayoutWidth;
@@ -1785,14 +1817,19 @@ void PkDistAudioProcessorEditor::resized()
     const auto presetSpaceLeft = compansionValueLabels[0].getRight();
     const auto presetSpaceRight = optionsPanelBounds.getRight() - ui (2);
     const auto presetButtonsX = presetSpaceLeft
-        + (presetSpaceRight - presetSpaceLeft - presetButtonWidth) / 2;
+        + (presetSpaceRight - presetSpaceLeft - presetPairWidth) / 2;
     const auto presetButtonHeight = sectionButtonHeight;
+    const auto presetRowCentreY = (compansionLabels[0].getBounds().getCentreY()
+        + compansionLabels[1].getBounds().getCentreY()) / 2;
     saveButton.setBounds (presetButtonsX,
-        compansionSliders[0].getBounds().getCentreY() - presetButtonHeight / 2,
+        presetRowCentreY - presetButtonHeight / 2,
         presetButtonWidth, presetButtonHeight);
-    loadButton.setBounds (presetButtonsX,
-        compansionSliders[2].getBounds().getCentreY() - presetButtonHeight / 2,
+    loadButton.setBounds (presetButtonsX + presetButtonWidth + presetButtonGap,
+        saveButton.getY(),
         presetButtonWidth, presetButtonHeight);
+    loadedPresetNameLabel.setBounds (
+        saveButton.getX(), compansionLabels[2].getY(), presetPairWidth,
+        compansionLabels[2].getHeight());
 
     // Global reset/randomize sit above the Stage Order row; the order field and
     // its two actions stay grouped on one lower row.

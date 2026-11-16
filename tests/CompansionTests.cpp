@@ -263,6 +263,155 @@ namespace
         return maximumValue <= expectedSteadyOutput * 1.01 + 1.0e-4
             && std::abs (finalValue - expectedSteadyOutput) < 1.0e-3;
     }
+
+    bool finalOutputFadeWaitsForReadyState()
+    {
+        const auto fail = [] (const char* reason)
+        {
+            std::cerr << "Final-output transition check: " << reason << '\n';
+            return false;
+        };
+        constexpr int blockSize = 64;
+        constexpr double sampleRate = 48000.0;
+        PkDistDspTargets oldTargets;
+        oldTargets.amount = 1.0f;
+        oldTargets.curve.activeStages.fill (false);
+        oldTargets.curve.activeStages[static_cast<size_t> (TransferCurveStage::polynomial)] = true;
+        oldTargets.curve.a2 = 0.42;
+        oldTargets.preparedCurve = prepareTransferCurve (oldTargets.curve, 1);
+
+        auto newTargets = oldTargets;
+        newTargets.curve.a2 = 1.15;
+        newTargets.preparedCurve = prepareTransferCurve (newTargets.curve, 2);
+        newTargets.finalOutputTransitionSequence = 1;
+        newTargets.finalOutputTransitionReady = false;
+
+        PkDistDspKernel transitioningKernel, oldReferenceKernel, newReferenceKernel;
+        transitioningKernel.prepare (sampleRate, blockSize, 1, oldTargets);
+        oldReferenceKernel.prepare (sampleRate, blockSize, 1, oldTargets);
+        newReferenceKernel.prepare (sampleRate, blockSize, 1, newTargets);
+        auto sampleIndex = 0;
+        const auto makeSineBlock = [&]
+        {
+            juce::AudioBuffer<float> buffer (1, blockSize);
+            for (int sample = 0; sample < blockSize; ++sample, ++sampleIndex)
+                buffer.setSample (0, sample, static_cast<float> (0.4 * std::sin (
+                    2.0 * std::acos (-1.0) * 440.0 * sampleIndex / sampleRate)));
+            return buffer;
+        };
+        const auto processBlock = [] (PkDistDspKernel& kernel,
+                                      const PkDistDspTargets& targets,
+                                      const juce::AudioBuffer<float>& input)
+        {
+            auto buffer = input;
+            kernel.process (buffer, 1, targets);
+            return buffer;
+        };
+
+        // Warm all three kernels with identical history and continuous input.
+        for (int block = 0; block < 32; ++block)
+        {
+            const auto input = makeSineBlock();
+            auto transitionBlock = processBlock (transitioningKernel, oldTargets, input);
+            auto oldBlock = processBlock (oldReferenceKernel, oldTargets, input);
+            auto newBlock = processBlock (newReferenceKernel, newTargets, input);
+            juce::ignoreUnused (transitionBlock, oldBlock, newBlock);
+        }
+
+        auto previousGain = 1.0f;
+        for (int block = 0; block < 15; ++block)
+        {
+            const auto input = makeSineBlock();
+            const auto transitionBlock = processBlock (transitioningKernel, newTargets, input);
+            const auto oldBlock = processBlock (oldReferenceKernel, oldTargets, input);
+            processBlock (newReferenceKernel, newTargets, input);
+            const auto gain = transitioningKernel.getFinalOutputTransitionGain();
+            const auto priorGain = previousGain;
+            if (gain > previousGain + 1.0e-6f)
+                return fail ("gain rose during fade-down");
+            previousGain = gain;
+
+            double transitionedRms = 0.0, oldRms = 0.0;
+            for (int sample = 0; sample < blockSize; ++sample)
+            {
+                const auto output = transitionBlock.getSample (0, sample);
+                const auto oldOutput = oldBlock.getSample (0, sample);
+                transitionedRms += output * output;
+                oldRms += oldOutput * oldOutput;
+            }
+            const auto ratio = oldRms > 1.0e-12
+                ? std::sqrt (transitionedRms / oldRms) : 0.0;
+            const auto expectedBlockGain = (priorGain + gain) * 0.5;
+            if (std::abs (ratio - expectedBlockGain) > 0.06)
+            {
+                std::cerr << "Fade-down did not follow the old processed sound: measured="
+                          << ratio << " expected~=" << expectedBlockGain << '\n';
+                return fail ("fade-down did not track the old processed output");
+            }
+        }
+        if (transitioningKernel.getFinalOutputTransitionGain() > 1.0e-5f)
+            return fail ("20 ms fade-down did not reach silence");
+
+        // A worker result is deliberately withheld: silence must persist and the
+        // transition must not install or reveal the changed polynomial early.
+        for (int block = 0; block < 3; ++block)
+        {
+            const auto input = makeSineBlock();
+            const auto output = processBlock (transitioningKernel, newTargets, input);
+            processBlock (oldReferenceKernel, oldTargets, input);
+            processBlock (newReferenceKernel, newTargets, input);
+            for (int sample = 0; sample < blockSize; ++sample)
+                if (std::abs (output.getSample (0, sample)) > 1.0e-7f)
+                    return fail ("output was audible while preparation was withheld");
+        }
+
+        newTargets.finalOutputTransitionReady = true;
+        auto gainStartedRising = false;
+        auto returnedAtFullGain = false;
+        previousGain = 0.0f;
+        for (int block = 0; block < 60; ++block)
+        {
+            const auto input = makeSineBlock();
+            const auto output = processBlock (transitioningKernel, newTargets, input);
+            processBlock (oldReferenceKernel, oldTargets, input);
+            processBlock (newReferenceKernel, newTargets, input);
+            const auto gain = transitioningKernel.getFinalOutputTransitionGain();
+            if (gain > previousGain + 1.0e-6f)
+                gainStartedRising = true;
+            if (gainStartedRising && gain + 1.0e-6f < previousGain)
+                return fail ("gain fell after fade-up began");
+            previousGain = gain;
+            if (gain <= 1.0e-6f)
+                for (int sample = 0; sample < blockSize; ++sample)
+                    if (std::abs (output.getSample (0, sample)) > 1.0e-7f)
+                        return fail ("new state became audible before fade-up");
+            if (gain >= 0.99999f)
+            {
+                returnedAtFullGain = true;
+                break;
+            }
+        }
+        if (! gainStartedRising || ! returnedAtFullGain)
+            return fail ("output did not complete its return fade");
+
+        // The block that first reaches unity contains the end of the ramp.
+        // Compare the following whole block against a continuously running
+        // kernel already in the new state.
+        const auto input = makeSineBlock();
+        const auto output = processBlock (transitioningKernel, newTargets, input);
+        const auto expected = processBlock (newReferenceKernel, newTargets, input);
+        auto maximumDifference = 0.0f;
+        for (int sample = 0; sample < blockSize; ++sample)
+            maximumDifference = std::max (maximumDifference,
+                std::abs (output.getSample (0, sample) - expected.getSample (0, sample)));
+        if (maximumDifference > 2.0e-4f)
+        {
+            std::cerr << "Final-output transition maximum steady-state difference="
+                      << maximumDifference << '\n';
+            return fail ("final output did not match the prepared new state");
+        }
+        return true;
+    }
 } // namespace
 
 // ======================================================================================================
@@ -279,6 +428,7 @@ int main()
     const auto oversampledActivationSmooth = activationTransitionIsSmooth (true, true);
     const auto normalRmsTransitionSmooth = rmsCurveTransitionKeepsMatchedLevel (false);
     const auto oversampledRmsTransitionSmooth = rmsCurveTransitionKeepsMatchedLevel (true);
+    const auto finalOutputFadeSafe = finalOutputFadeWaitsForReadyState();
     if (! normalSequenceSmooth)
         std::cerr << "Normal-rate stage-order transition failed.\n";
     if (! normalizedSequenceSmooth)
@@ -291,9 +441,11 @@ int main()
         std::cerr << "Normal-rate RMS-matched curve transition failed.\n";
     if (! oversampledRmsTransitionSmooth)
         std::cerr << "Oversampled RMS-matched curve transition failed.\n";
+    if (! finalOutputFadeSafe)
+        std::cerr << "Preset/randomize final-output fade or prepared-state gate failed.\n";
     if (! normalSequenceSmooth || ! normalizedSequenceSmooth || ! normalActivationSmooth
         || ! oversampledActivationSmooth || ! normalRmsTransitionSmooth
-        || ! oversampledRmsTransitionSmooth)
+        || ! oversampledRmsTransitionSmooth || ! finalOutputFadeSafe)
     {
         std::cerr << "Stage sequence or activation changes were not smoothly crossfaded.\n";
         return 90;

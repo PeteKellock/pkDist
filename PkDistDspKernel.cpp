@@ -1,5 +1,6 @@
 #include "PkDistDspKernel.h"
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 
@@ -196,6 +197,13 @@ void PkDistDspKernel::prepare (double sampleRate, int maximumBlockSize, int maxi
     hasPendingPreparedCurve = false;
     smoothedDcMix.reset (sampleRate, curveSmoothingSeconds);
     smoothedDcMix.setCurrentAndTargetValue (initialTargets.dcMix);
+    smoothedFinalOutputGain.reset (sampleRate, 0.020);
+    smoothedFinalOutputGain.setCurrentAndTargetValue (1.0f);
+    activeFinalOutputTransitionSequence = initialTargets.finalOutputTransitionSequence;
+    finalOutputTransitionActive = false;
+    finalOutputTransitionStateInstalled = false;
+    lastStableTargets = initialTargets;
+    hasLastStableTargets = true;
     oversamplingMix.reset (sampleRate, 0.015);
     oversamplingMix.setCurrentAndTargetValue (initialTargets.oversamplingEnabled ? 1.0f : 0.0f);
 
@@ -394,11 +402,33 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
     jassert (inputChannels >= 0 && inputChannels <= preparedChannels);
     jassert (buffer.getNumSamples() >= 0);
 
+    // Each explicit preset/randomize request begins a final-output fade. Keep
+    // the last block's complete target active until silence and worker readiness
+    // agree; a stale prepared snapshot therefore cannot replace audible state.
+    if (targets.finalOutputTransitionSequence != 0
+        && targets.finalOutputTransitionSequence != activeFinalOutputTransitionSequence)
+    {
+        activeFinalOutputTransitionSequence = targets.finalOutputTransitionSequence;
+        finalOutputTransitionActive = true;
+        finalOutputTransitionStateInstalled = false;
+        smoothedFinalOutputGain.setTargetValue (0.0f);
+    }
+    const auto outputIsSilent = smoothedFinalOutputGain.getCurrentValue() <= 0.0f
+        && smoothedFinalOutputGain.getTargetValue() <= 0.0f
+        && ! smoothedFinalOutputGain.isSmoothing();
+    if (finalOutputTransitionActive && ! finalOutputTransitionStateInstalled
+        && outputIsSilent && targets.finalOutputTransitionReady)
+        finalOutputTransitionStateInstalled = true;
+    const auto installRequestedState = ! finalOutputTransitionActive
+        || finalOutputTransitionStateInstalled;
+    const auto& blockTargets = installRequestedState || ! hasLastStableTargets
+        ? targets : lastStableTargets;
+
     // --- Latch this block's target values and start parameter ramps. ---
     // Prepared curves arrive from the processor worker as immutable snapshots;
     // copying target values here avoids repeated atomic reads in the sample loop.
-    const auto curveTargets = getCurveValues (targets.curve);
-    updatePreparedTarget (targets.preparedCurve, targets.normalizationGain);
+    const auto curveTargets = getCurveValues (blockTargets.curve);
+    updatePreparedTarget (blockTargets.preparedCurve, blockTargets.normalizationGain);
     for (size_t i = 0; i < smoothedCurveParameters.size(); ++i)
     {
         // Both paths receive the same endpoint values, but advance at their own
@@ -407,16 +437,16 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
         oversampledCurveSmoothers[i].setTargetValue (curveTargets[i]);
     }
 
-    smoothedAmount.setTargetValue (targets.amount);
-    smoothedDcMix.setTargetValue (targets.dcMix);
-    oversamplingMix.setTargetValue (targets.oversamplingEnabled ? 1.0f : 0.0f);
+    smoothedAmount.setTargetValue (blockTargets.amount);
+    smoothedDcMix.setTargetValue (blockTargets.dcMix);
+    oversamplingMix.setTargetValue (blockTargets.oversamplingEnabled ? 1.0f : 0.0f);
     if (! transitioningCurve)
-        smoothedNormalizationGain.setTargetValue (targets.normalizationGain);
+        smoothedNormalizationGain.setTargetValue (blockTargets.normalizationGain);
     smoothedLevelIndependence.setTargetValue (static_cast<float> (
-        std::clamp (targets.compansion.levelIndependence, 0.0, 1.0)));
+        std::clamp (blockTargets.compansion.levelIndependence, 0.0, 1.0)));
 
     const auto numSamples = buffer.getNumSamples();
-    const auto oversamplingActive = targets.oversamplingEnabled
+    const auto oversamplingActive = blockTargets.oversamplingEnabled
                                  || oversamplingMix.getCurrentValue() > 0.0f;
     // --- Split oversized host blocks into preallocated scratch-buffer chunks. ---
     // prepare() sizes temporary buffers to the host's expected maximum. A larger
@@ -427,13 +457,13 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
         // chunkStart addresses the host buffer; scratch buffers use local sample
         // indices beginning at zero for each chunk.
         const auto chunkSize = juce::jmin (preparedBlockSize, numSamples - chunkStart);
-        const auto attackMilliseconds = std::isfinite (targets.compansion.attackMilliseconds)
-            ? std::clamp (targets.compansion.attackMilliseconds,
+        const auto attackMilliseconds = std::isfinite (blockTargets.compansion.attackMilliseconds)
+            ? std::clamp (blockTargets.compansion.attackMilliseconds,
                           compansionMinimumTimeMilliseconds, compansionMaximumTimeMilliseconds)
             : compansionMinimumTimeMilliseconds;
         const auto requestedReleaseMilliseconds = std::isfinite (
-                targets.compansion.releaseMilliseconds)
-            ? std::clamp (targets.compansion.releaseMilliseconds,
+                blockTargets.compansion.releaseMilliseconds)
+            ? std::clamp (blockTargets.compansion.releaseMilliseconds,
                           compansionMinimumTimeMilliseconds, compansionMaximumTimeMilliseconds)
             : attackMilliseconds;
         const auto releaseMilliseconds = std::max (attackMilliseconds,
@@ -515,12 +545,12 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                     = oversampledCurveSmoothers[15].getNextValue();
                 highRateParameters.sinusoidFrequencyScaling
                     = oversampledCurveSmoothers[16].getNextValue();
-                highRateParameters.linearMode = targets.curve.linearMode;
-                highRateParameters.linearPosition = targets.curve.linearPosition;
-                highRateParameters.linearDeviation = targets.curve.linearDeviation;
-                highRateParameters.linearSegments = targets.curve.linearSegments;
-                highRateParameters.linearMaxDeviation = targets.curve.linearMaxDeviation;
-                highRateParameters.linearRandomFractions = targets.curve.linearRandomFractions;
+                highRateParameters.linearMode = blockTargets.curve.linearMode;
+                highRateParameters.linearPosition = blockTargets.curve.linearPosition;
+                highRateParameters.linearDeviation = blockTargets.curve.linearDeviation;
+                highRateParameters.linearSegments = blockTargets.curve.linearSegments;
+                highRateParameters.linearMaxDeviation = blockTargets.curve.linearMaxDeviation;
+                highRateParameters.linearRandomFractions = blockTargets.curve.linearRandomFractions;
                 // Stage order and Active state are discrete and come from the
                 // currently installed prepared curve, not from float smoothers.
                 highRateParameters.stageOrder = currentPreparedCurve.parameters.stageOrder;
@@ -594,18 +624,20 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
             current.expLogMix = smoothedCurveParameters[14].getNextValue();
             current.sinusoidDepthScaling = smoothedCurveParameters[15].getNextValue();
             current.sinusoidFrequencyScaling = smoothedCurveParameters[16].getNextValue();
-            current.linearMode = targets.curve.linearMode;
-            current.linearPosition = targets.curve.linearPosition;
-            current.linearDeviation = targets.curve.linearDeviation;
-            current.linearSegments = targets.curve.linearSegments;
-            current.linearMaxDeviation = targets.curve.linearMaxDeviation;
-            current.linearRandomFractions = targets.curve.linearRandomFractions;
+            current.linearMode = blockTargets.curve.linearMode;
+            current.linearPosition = blockTargets.curve.linearPosition;
+            current.linearDeviation = blockTargets.curve.linearDeviation;
+            current.linearSegments = blockTargets.curve.linearSegments;
+            current.linearMaxDeviation = blockTargets.curve.linearMaxDeviation;
+            current.linearRandomFractions = blockTargets.curve.linearRandomFractions;
             current.stageOrder = currentPreparedCurve.parameters.stageOrder;
             current.activeStages = currentPreparedCurve.parameters.activeStages;
             const auto amount = smoothedAmount.getNextValue();
             const auto normalizationGain = smoothedNormalizationGain.getNextValue();
             const auto dcMix = smoothedDcMix.getNextValue();
             const auto modeMix = oversamplingMix.getNextValue();
+            // One post-blend gate value is shared by all channels for this frame.
+            const auto finalOutputGain = smoothedFinalOutputGain.getNextValue();
             const auto transitioning = transitioningCurve;
             // curveMix is shared across channels so stereo transitions stay
             // linked; it advances once per frame rather than once per channel.
@@ -694,7 +726,7 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
                 previousDcInput[channelIndex] = processed;
                 previousDcOutput[channelIndex] = blocked;
                 processed += dcMix * (blocked - processed);
-                input = alignedDry + amount * (processed - alignedDry);
+                input = (alignedDry + amount * (processed - alignedDry)) * finalOutputGain;
             }
 
             // --- Finish a prepared-curve transition at its ramp endpoint. ---
@@ -766,7 +798,7 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
         }
     }
 
-    if (! targets.oversamplingEnabled && oversamplingMix.getCurrentValue() <= 0.0f
+    if (! blockTargets.oversamplingEnabled && oversamplingMix.getCurrentValue() <= 0.0f
         && oversamplingActive)
     {
         // Reset only after the fade reaches zero. Resetting at the toggle moment
@@ -775,6 +807,36 @@ void PkDistDspKernel::process (juce::AudioBuffer<float>& buffer, int inputChanne
         for (auto& bank : oversampledFilterBanks)
             bank.reset();
     }
+
+    // Stay muted until the exact requested prepared generation is installed,
+    // all internal curve/filter crossfades have finished, and parameter ramps
+    // have settled. Only then start the 20 ms return fade.
+    const auto curveSmoothersSettled = std::none_of (
+        smoothedCurveParameters.begin(), smoothedCurveParameters.end(),
+        [] (const auto& smoother) { return smoother.isSmoothing(); })
+        && std::none_of (oversampledCurveSmoothers.begin(), oversampledCurveSmoothers.end(),
+            [] (const auto& smoother) { return smoother.isSmoothing(); });
+    const auto controlsSettled = curveSmoothersSettled
+        && ! smoothedAmount.isSmoothing() && ! smoothedDcMix.isSmoothing()
+        && ! smoothedNormalizationGain.isSmoothing() && ! oversamplingMix.isSmoothing()
+        && ! smoothedLevelIndependence.isSmoothing();
+    const auto preparedGenerationInstalled = currentPreparedCurve.generation
+        == blockTargets.preparedCurve.generation;
+    if (finalOutputTransitionActive && finalOutputTransitionStateInstalled
+        && ! transitioningCurve && ! hasPendingPreparedCurve
+        && preparedGenerationInstalled && controlsSettled)
+        smoothedFinalOutputGain.setTargetValue (1.0f);
+
+    // The fade is complete only after its final sample reaches unity. A newer
+    // request replaces the sequence and starts another fade from this level.
+    if (finalOutputTransitionActive
+        && smoothedFinalOutputGain.getTargetValue() >= 1.0f
+        && smoothedFinalOutputGain.getCurrentValue() >= 1.0f
+        && ! smoothedFinalOutputGain.isSmoothing())
+        finalOutputTransitionActive = false;
+
+    lastStableTargets = blockTargets;
+    hasLastStableTargets = true;
 }
 
 // ======================================================================================================

@@ -13,11 +13,11 @@
     <PARAM id="E/L - Lower Half Reversal" value="0"/>
     <PARAM id="E/L - Exp/Log" value="0"/>
     <PARAM id="E/L - Active" value="0"/>
-    <PARAM id="Polynomial - 1st Order" value="0.93999993801116943"/>
-    <PARAM id="Polynomial - 2nd Order" value="0.079999975860118866"/>
-    <PARAM id="Polynomial - 3rd Order" value="0.099999979138374329"/>
-    <PARAM id="Polynomial - 4th Order" value="-2.2351741790771484e-08"/>
-    <PARAM id="Polynomial - 5th Order" value="0.029999976977705956"/>
+    <PARAM id="Polynomial - 1st Order" value="0.91999995708465576"/>
+    <PARAM id="Polynomial - 2nd Order" value="0.17999997735023499"/>
+    <PARAM id="Polynomial - 3rd Order" value="0.12999998033046722"/>
+    <PARAM id="Polynomial - 4th Order" value="0.019999977201223373"/>
+    <PARAM id="Polynomial - 5th Order" value="0.04999997466802597"/>
     <PARAM id="Polynomial - Active" value="1"/>
     <PARAM id="Sinusoid - Depth" value="0"/>
     <PARAM id="Sinusoid - # of Cycles" value="0.10000000149011612"/>
@@ -37,9 +37,9 @@
     <PARAM id="RMS Level Compensation" value="0"/>
     <PARAM id="Remove DC" value="1"/>
     <PARAM id="Stage Order" value="0"/>
-    <PARAM id="LI - Compansion Ratio" value="0"/>
-    <PARAM id="LI - Attack" value="5"/>
-    <PARAM id="LI - Release" value="149.99998474121094"/>
+    <PARAM id="LI - Compansion Ratio" value="0.079999998211860657"/>
+    <PARAM id="LI - Attack" value="1"/>
+    <PARAM id="LI - Release" value="1"/>
     <PARAM id="Plugin On" value="1"/>
   </parameters>
   <linearDeviations mode="twoSegment">

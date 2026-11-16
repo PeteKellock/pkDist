@@ -219,6 +219,7 @@ public:
 
     void paint (juce::Graphics& graphics) override;
     void resized() override;
+    void setLoadedPresetName (const juce::String& name);
 
 private:
     // ======================================================================================================
@@ -273,6 +274,7 @@ private:
     juce::Label buildTimestampLabel;
     juce::TextButton saveButton { "Save" };
     juce::TextButton loadButton { "Load" };
+    juce::Label loadedPresetNameLabel;
     std::unique_ptr<juce::FileChooser> presetFileChooser;
     std::array<juce::TextButton, 6> sectionRandomizeButtons {
         juce::TextButton { "Rand" }, juce::TextButton { "Rand" },

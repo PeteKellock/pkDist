@@ -1,4 +1,4 @@
-#include "../PluginProcessor.h"
+#include "../PluginEditor.h"
 
 #include <array>
 #include <cmath>
@@ -17,6 +17,7 @@
 // ======================================================================================================
 int main()
 {
+    juce::ScopedJuceInitialiser_GUI guiInitialiser;
     PkDistAudioProcessor processor;
     // Hosts see parameters in registration order, including the wrapper-only
     // standard Bypass adapter reported separately by JUCE.
@@ -129,7 +130,7 @@ int main()
 
     // Construct the real JUCE editor and locate named child components. These
     // assertions check attachments and callbacks without relying on screen pixels.
-    std::unique_ptr<juce::AudioProcessorEditor> editor (processor.createEditor());
+    auto* editor = processor.createEditorAndMakeActive();
     juce::TextEditor* sequence = nullptr;
     juce::TextButton* reset = nullptr;
     juce::TextButton* randomize = nullptr;
@@ -138,6 +139,7 @@ int main()
     juce::Slider* compansionRatioSlider = nullptr;
     juce::Slider* compansionReleaseSlider = nullptr;
     juce::Label* compansionRatioValue = nullptr;
+    juce::Label* loadedPresetName = nullptr;
     for (int i = 0; i < editor->getNumChildComponents(); ++i)
     {
         auto* child = editor->getChildComponent (i);
@@ -151,6 +153,8 @@ int main()
             if (auto* slider = dynamic_cast<juce::Slider*> (child)) compansionRatioSlider = slider;
             if (auto* label = dynamic_cast<juce::Label*> (child)) compansionRatioValue = label;
         }
+        if (child->getName() == "loadedPresetName")
+            loadedPresetName = dynamic_cast<juce::Label*> (child);
         if (child->getName() == "compansionReleaseMs") compansionReleaseSlider = dynamic_cast<juce::Slider*> (child);
     }
     juce::ToggleButton* activeToggle = nullptr;
@@ -163,12 +167,14 @@ int main()
         || compansionReleaseSlider == nullptr || savePreset->getButtonText() != "Save Preset"
         || loadPreset->getButtonText() != "Load Preset"
         || savePreset->getWidth() != loadPreset->getWidth()
-        || savePreset->getX() != loadPreset->getX()
-        || savePreset->getBounds().getCentreY() != compansionRatioSlider->getBounds().getCentreY()
-        || loadPreset->getBounds().getCentreY() != compansionReleaseSlider->getBounds().getCentreY()
-        || savePreset->getBounds().getCentreX()
-            != (compansionRatioValue->getRight() + editor->getWidth() - juce::roundToInt (20.0f * 0.6f)
-                - juce::roundToInt (2.0f * 0.6f)) / 2)
+        || savePreset->getY() != loadPreset->getY()
+        || savePreset->getRight() >= loadPreset->getX()
+        || savePreset->getX() < compansionRatioValue->getRight()
+        || loadedPresetName == nullptr
+        || (savePreset->getX() + loadPreset->getRight()) / 2
+            != (compansionRatioValue->getRight() + editor->getWidth()
+                - juce::roundToInt (20.0f * 0.6f) - juce::roundToInt (2.0f * 0.6f)) / 2
+        || loadedPresetName->getX() != savePreset->getX())
     {
         std::cerr << "Preset buttons are not centered on the requested rows. saveCenter="
                   << (savePreset != nullptr ? savePreset->getBounds().getCentreX() : -1)
@@ -176,7 +182,14 @@ int main()
                       ? (compansionRatioValue->getRight() + editor->getWidth()
                          - juce::roundToInt (20.0f * 0.6f) - juce::roundToInt (2.0f * 0.6f)) / 2 : -1)
                   << " readoutRight=" << (compansionRatioValue != nullptr ? compansionRatioValue->getRight() : -1)
-                  << " editorWidth=" << editor->getWidth() << '\n';
+                  << " editorWidth=" << editor->getWidth()
+                  << " save=" << savePreset->getBounds().toString()
+                  << " load=" << loadPreset->getBounds().toString()
+                  << " ratio=" << compansionRatioSlider->getBounds().toString()
+                  << " release=" << compansionReleaseSlider->getBounds().toString()
+                  << " value=" << compansionRatioValue->getBounds().toString()
+                  << " name=" << (loadedPresetName != nullptr ? loadedPresetName->getBounds().toString() : "missing")
+                  << '\n';
         return 27;
     }
     auto* sinusoidActive = processor.parameters.getParameter ("activeSinusoid");
@@ -376,6 +389,41 @@ int main()
             != stateBeforeInvalidLoad.getChild (0).getProperty ("value")
         || presetTarget.getTransferCurveParameters().linearRandomFractions != exactFractions)
     { std::cerr << "Malformed preset changed the current state.\n"; return 28; }
+
+    // Host patch recall stores the current edited APVTS values plus the displayed
+    // filename stem; it does not need the original .pkdist file to remain present.
+    const auto verifyPatchRecall = [&] (const juce::String& presetStem,
+                                        float editedAmount, bool editorAlreadyOpen)
+    {
+        presetTarget.setLastLoadedPresetName (presetStem);
+        auto* amount = presetTarget.parameters.getParameter ("amount");
+        amount->setValueNotifyingHost (amount->convertTo0to1 (editedAmount));
+        juce::MemoryBlock hostPatch;
+        presetTarget.getStateInformation (hostPatch);
+
+        PkDistAudioProcessor reopenedPatch;
+        juce::AudioProcessorEditor* reopenedEditor = nullptr;
+        if (editorAlreadyOpen)
+            reopenedEditor = reopenedPatch.createEditorAndMakeActive();
+        reopenedPatch.setStateInformation (hostPatch.getData(),
+            static_cast<int> (hostPatch.getSize()));
+        if (! reopenedEditor)
+            reopenedEditor = reopenedPatch.createEditorAndMakeActive();
+
+        if (reopenedPatch.getLastLoadedPresetName() != presetStem
+            || std::abs (reopenedPatch.parameters.getRawParameterValue ("amount")->load()
+                         - editedAmount) > 1.0e-6f)
+            return false;
+        for (int i = 0; i < reopenedEditor->getNumChildComponents(); ++i)
+            if (auto* label = dynamic_cast<juce::Label*> (reopenedEditor->getChildComponent (i));
+                label != nullptr && label->getName() == "loadedPresetName")
+                return label->getText() == presetStem;
+        return false;
+    };
+    if (! verifyPatchRecall ("01 Soft Brass", 0.37f, true))
+    { std::cerr << "Loaded preset name or later parameter edit did not restore into an open editor.\n"; return 44; }
+    if (! verifyPatchRecall ("My Saved Stem", 0.61f, false))
+    { std::cerr << "Saved preset name or later parameter edit did not restore into a new editor.\n"; return 45; }
 
     std::cout << "Host parameter registration, mappings, synchronization, and stage order checks passed.\n";
     return 0;

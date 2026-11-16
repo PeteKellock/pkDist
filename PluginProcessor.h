@@ -30,7 +30,8 @@ static_assert (std::atomic<bool>::is_always_lock_free,
 // ======================================================================================================
 class PkDistAudioProcessor final : public juce::AudioProcessor,
                                    private juce::AudioProcessorValueTreeState::Listener,
-                                   private juce::Thread
+                                   private juce::Thread,
+                                   private juce::AsyncUpdater
 {
 public:
     PkDistAudioProcessor();
@@ -78,6 +79,8 @@ public:
     // ======================================================================================================
     void getStateInformation (juce::MemoryBlock& destination) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
+    void setLastLoadedPresetName (const juce::String& name);
+    juce::String getLastLoadedPresetName() const;
     juce::String createPresetXmlText();
     bool loadPresetXmlText (const juce::String& xmlText, juce::String& errorMessage);
 
@@ -95,7 +98,7 @@ public:
     void setLinearRandomFractions (const std::array<float, 7>& fractions) noexcept;
     void setLinearRandomFractions (const std::array<double, 7>& fractions) noexcept;
     void resetLinearRandomFractions() noexcept;
-    void beginRandomizationUpdate() noexcept;
+    void beginRandomizationUpdate (bool fadeFinalOutput = false) noexcept;
     void endRandomizationUpdate() noexcept;
     float getNormalizationGain() const noexcept;
     float getDspLoad() const noexcept { return dspLoadPercent.load (std::memory_order_relaxed); }
@@ -124,6 +127,7 @@ private:
     // APVTS listener callback. It runs when a host or attached GUI control changes
     // a parameter, and updates dependent state (order, bypass, Linear mode, etc.).
     void parameterChanged (const juce::String& parameterID, float newValue) override;
+    void handleAsyncUpdate() override;
     void enforceCompansionRelease (bool attackChanged);
     RmsReferenceSettings getRmsReferenceSettings() const noexcept;
     // Sequence-marked mailbox copies let readers reject a changing snapshot
@@ -189,6 +193,9 @@ private:
     // UI batches defer worker generation until all related slider changes land.
     std::atomic<bool> randomizationBatchActive { false };
     std::atomic<bool> randomizationUpdatePending { false };
+    // Preset loads and Randomize All use a monotonically increasing audio-gate
+    // request so the kernel can fade down, wait for matching preparation, and fade up.
+    std::atomic<uint64_t> finalOutputTransitionSequence { 0 };
     std::atomic<bool> restoringState { false };
     // Correcting Release can notify APVTS recursively; this flag guards that
     // specific correction callback without locking the audio path.
@@ -209,6 +216,11 @@ private:
 
     std::atomic<float> dspLoadPercent { 0.0f };
     float smoothedDspLoadPercent = 0.0f;
+
+    // Preset display metadata is serialized with host state and guarded because
+    // host state callbacks and editor creation may occur on different threads.
+    juce::CriticalSection presetNameLock;
+    juce::String lastLoadedPresetName;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PkDistAudioProcessor)
 };

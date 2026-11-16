@@ -14,6 +14,7 @@
 #include <juce_dsp/juce_dsp.h>
 
 #include <array>
+#include <cstdint>
 
 // ======================================================================================================
 // PkDistDspTargets is one block's control snapshot from the processor. Curve
@@ -28,6 +29,10 @@ struct PkDistDspTargets
     float normalizationGain = 1.0f;
     float dcMix = 0.0f;
     bool oversamplingEnabled = false;
+    // Nonzero request IDs identify user actions that must mute at the final
+    // output before installing a complete, worker-prepared state.
+    uint64_t finalOutputTransitionSequence = 0;
+    bool finalOutputTransitionReady = false;
 };
 
 // ======================================================================================================
@@ -48,6 +53,11 @@ public:
     float getNormalizationGainTarget() const noexcept
     {
         return smoothedNormalizationGain.getTargetValue();
+    }
+    // Audio-thread/test diagnostic for the post-blend transition gate.
+    float getFinalOutputTransitionGain() const noexcept
+    {
+        return smoothedFinalOutputGain.getCurrentValue();
     }
 
 private:
@@ -91,6 +101,12 @@ private:
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> oversamplingMix;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> curveTransitionMix;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedLevelIndependence;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> smoothedFinalOutputGain;
+    PkDistDspTargets lastStableTargets;
+    uint64_t activeFinalOutputTransitionSequence = 0;
+    bool finalOutputTransitionActive = false;
+    bool finalOutputTransitionStateInstalled = false;
+    bool hasLastStableTargets = false;
     PreparedTransferCurve currentPreparedCurve;
     PreparedTransferCurve transitionFromCurve;
     PreparedTransferCurve transitionToCurve;

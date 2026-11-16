@@ -1,4 +1,4 @@
-#include "../PluginProcessor.h"
+#include "../../PluginProcessor.h"
 
 #include <algorithm>
 #include <array>
@@ -35,6 +35,7 @@ namespace
     {
         std::string id;
         std::string name;
+        std::string presetFileName;
         std::string intensity;
         std::string description;
         std::string tryFirst;
@@ -264,68 +265,173 @@ namespace
             return candidate;
         };
 
-        return {
+        auto candidates = std::vector<Candidate> {
+            // Recreate the committed first Soft Brass exactly as a measurement
+            // and loudness-matched audition reference; it is not part of the bank.
+            make ("original_soft_brass_reference", "Original Soft Brass (reference)", "Reference",
+                  "The earlier gentle pilot is retained here only to quantify and level-match the redesign.",
+                  "A 440 Hz sine at 0.12 peak, then a clean picked guitar.", "P", "LEPSCF",
+                  { { "amount", 1.0f }, { "a1", 0.94f }, { "a2", 0.08f },
+                    { "a3", 0.10f }, { "a4", 0.0f }, { "a5", 0.03f },
+                    { "compansionAttackMs", 5.0f }, { "compansionReleaseMs", 150.0f } }),
+            make ("trial_gentle_silk_lower", "Trial — Gentle Silk Lower", "Trial Gentle",
+                  "A lower-depth one-stage sinusoid candidate used to compare a subtler contour against Silk Ripple.",
+                  "A 440 Hz sine at 0.12 and 0.50 peak.", "S", "LEPSCF",
+                  { { "depth", 0.11f }, { "frequency", 1.35f },
+                    { "sinusoidDepthScaling", 0.08f }, { "sinusoidFreqScaling", 0.0f } }, 0.08),
+            make ("trial_gentle_log_shallow", "Trial — Gentle Log Shallow", "Trial Gentle",
+                  "A shallower single-stage exponential/log candidate compared with Velvet Log.",
+                  "A 440 Hz sine at 0.12 and 0.50 peak.", "E", "LEPSCF",
+                  { { "singleCurve", 1.2f }, { "expLogMix", 0.16f } }, 0.08),
+            make ("trial_moderate_even_fold", "Trial — Moderate Even Fold", "Trial Moderate",
+                  "A polynomial-plus-clipping alternative compared with the more level-sensitive moderate designs.",
+                  "The 240/360 Hz fifth and a 440 Hz sine at 0.50 peak.", "PC", "LEPSCF",
+                  { { "a1", 0.76f }, { "a2", 0.12f }, { "a3", 0.30f },
+                    { "a4", -0.06f }, { "a5", 0.18f },
+                    { "clipAmount", 0.42f }, { "threshold", 0.50f } }, 0.18),
+            make ("trial_moderate_exp_sine", "Trial — Moderate Exp Sine", "Trial Moderate",
+                  "An exponential/log and sinusoid pair compared with Tidal Glass and Amber Bend.",
+                  "A held fifth that swells from quiet to firm.", "ES", "LEPSCF",
+                  { { "singleCurve", 2.8f }, { "expLogMix", 0.26f },
+                    { "depth", 0.18f }, { "frequency", 2.3f },
+                    { "sinusoidDepthScaling", 0.20f },
+                    { "sinusoidFreqScaling", 0.20f } }, 0.25),
+            make ("trial_extreme_e_p_c", "Trial — Extreme E/P/C", "Trial Extreme",
+                  "A three-stage exponential, polynomial and clipping chain compared with the selected extreme pairs.",
+                  "A 440 Hz sine, major triad and band-limited saw.", "EPC", "LEPSCF",
+                  { { "singleCurve", 6.5f }, { "expLogMix", 0.58f },
+                    { "a1", 0.46f }, { "a2", 0.24f }, { "a3", 0.62f },
+                    { "a4", -0.18f }, { "a5", 0.38f },
+                    { "clipAmount", 0.82f }, { "threshold", 0.72f } }, 0.12),
+            make ("trial_extreme_all_order", "Trial — Extreme All Order", "Trial Extreme",
+                  "An alternate all-six sequence tested against Grand Mosaic; it is analysis-only.",
+                  "A swelling major triad and band-limited square.", "LEPSCF", "FCSPEL",
+                  { { "amount", 0.75f }, { "linearSegments", 6.0f },
+                    { "linearMaxDeviation", 0.60f }, { "singleCurve", 4.8f },
+                    { "splitCurve", 2.4f }, { "upperHalfReversal", 0.48f },
+                    { "lowerHalfReversal", 0.22f }, { "expLogMix", 0.50f },
+                    { "a1", 0.50f }, { "a2", 0.18f }, { "a3", 0.45f },
+                    { "a4", -0.12f }, { "a5", 0.30f }, { "depth", 0.68f },
+                    { "frequency", 5.6f }, { "sinusoidDepthScaling", 0.42f },
+                    { "sinusoidFreqScaling", -0.40f }, { "clipAmount", 0.68f },
+                    { "threshold", 0.64f }, { "filterCutoffHz", 6800.0f },
+                    { "filterSlope", 18.0f } }, 0.22, LinearCurveMode::random,
+                  { -0.64, 0.51, -0.42, 0.72, -0.58, 0.36, -0.24 }),
             make ("gentle_even_edge", "Soft Brass", "Gentle",
-                  "A lightly asymmetric polynomial tilt adds a little body and even-harmonic color without turning a clean source into a fuzz tone.",
-                  "A 440 Hz sine at 0.12 peak, then a dry vocal or picked guitar.", "P", "LEPSCF",
-                  { { "a1", 0.94f }, { "a2", 0.075f }, { "a3", 0.10f }, { "a4", 0.0f }, { "a5", 0.025f } }),
+                  "A restrained asymmetric polynomial contour adds a clearly measurable second-harmonic body while keeping the fundamental dominant.",
+                  "A 440 Hz sine at 0.12 peak, then picked guitar with a firm but relaxed attack.", "P", "LEPSCF",
+                  { { "a1", 0.92f }, { "a2", 0.18f }, { "a3", 0.13f },
+                    { "a4", 0.02f }, { "a5", 0.05f } }, 0.08),
             make ("gentle_silk_ripple", "Silk Ripple", "Gentle",
-                  "A low-depth two-cycle sinusoid leaves a soft, repeatable ripple across the curve and a restrained halo around sustained notes.",
-                  "A 440 Hz sine at 0.12 peak, then a sustained electric piano chord.", "S", "LEPSCF",
-                  { { "depth", 0.13f }, { "frequency", 2.0f }, { "phase", 0.0f },
-                    { "sinusoidDepthScaling", 0.25f }, { "sinusoidFreqScaling", 0.30f } }),
-            make ("gentle_soft_clip", "Soft Rim", "Gentle",
-                  "A small clipping blend only rounds the upper peaks, so quiet material stays close to its input shape.",
-                  "A 120 Hz sine at 0.50 peak, followed by a bass note.", "C", "LEPSCF",
-                  { { "clipAmount", 0.16f }, { "threshold", 0.34f } }),
+                  "A low-depth sinusoid adds a soft, repeatable contour ripple without clipping or polynomial asymmetry.",
+                  "A sustained electric-piano chord; let the notes swell naturally.", "S", "LEPSCF",
+                  { { "amount", 0.55f }, { "depth", 0.16f }, { "frequency", 1.8f },
+                    { "phase", 0.0f }, { "sinusoidDepthScaling", 0.18f },
+                    { "sinusoidFreqScaling", 0.25f } }, 0.16),
+            make ("gentle_soft_rim", "Soft Rim", "Gentle",
+                  "A low clipping blend rounds the strongest peaks and gives bass or drum transients a soft-edged outline.",
+                  "A 120 Hz sine at 0.50 peak or a bass note played with changing pressure.", "C", "LEPSCF",
+                  { { "clipAmount", 0.28f }, { "threshold", 0.60f } }, 0.0),
+            make ("gentle_velvet_log", "Velvet Log", "Gentle",
+                  "A shallow exponential/log curve eases the waveform shoulders and adds odd-harmonic warmth without an extra stage.",
+                  "A sustained 440 Hz sine at 0.50 peak, followed by a clean electric piano note.", "E", "LEPSCF",
+                  { { "singleCurve", 2.4f }, { "expLogMix", 0.28f } }, 0.12),
             make ("moderate_tidal_glass", "Tidal Glass", "Moderate",
-                  "A fifth-order polynomial and a depth-scaled sinusoid form a moving, glassy edge while retaining the fundamental notes.",
-                  "The 240/360 Hz sine fifth at matched 0.20 RMS.", "PS", "LEPSCF",
+                  "A fifth-order polynomial and a depth-scaled sinusoid make a moving glassy edge while the original fifth remains audible.",
+                  "The 240/360 Hz sine fifth at matched 0.20 RMS; then vary the input level.", "PS", "LEPSCF",
                   { { "a1", 0.72f }, { "a2", 0.10f }, { "a3", 0.27f }, { "a4", -0.04f },
                     { "a5", 0.14f }, { "depth", 0.20f }, { "frequency", 2.6f },
                     { "phase", 0.0f }, { "sinusoidDepthScaling", 0.35f },
                     { "sinusoidFreqScaling", -0.25f } }, 0.18),
             make ("moderate_amber_bend", "Amber Bend", "Moderate",
-                  "An exponential/log bend followed by clipping thickens the waveform and produces a firmer, slightly asymmetric midrange.",
-                  "A 440 Hz sine at 0.50 peak, then the major triad.", "EC", "LEPSCF",
+                  "An exponential/log bend into clipping thickens the midrange and adds a firm, slightly asymmetric edge.",
+                  "A 440 Hz sine at 0.50 peak, then a major triad played with an even stroke.", "EC", "LEPSCF",
                   { { "singleCurve", 4.5f }, { "expLogMix", 0.42f },
-                    { "clipAmount", 0.45f }, { "threshold", 0.42f } }),
+                    { "clipAmount", 0.45f }, { "threshold", 0.42f } }, 0.24),
             make ("moderate_random_tide", "Random Tide", "Moderate",
-                  "A fixed five-segment Linear contour feeds a restrained sinusoid; the saved deviation array makes the irregular shape repeatable.",
-                  "The 240/360 Hz sine fifth at matched 0.20 RMS, then a plucked string.", "LS", "LEPSCF",
+                  "A saved five-segment Linear contour feeding a sinusoid makes plucked notes vary with level while the stored deviations keep the shape repeatable.",
+                  "A plucked guitar string or the fifth at matched 0.20 RMS; compare a soft and firm pluck.", "LS", "LEPSCF",
                   { { "linearPosition", 0.50f }, { "linearDeviation", 0.0f },
                     { "linearSegments", 5.0f }, { "linearMaxDeviation", 0.27f },
                     { "depth", 0.13f }, { "frequency", 2.2f }, { "phase", 0.0f },
                     { "sinusoidDepthScaling", -0.30f }, { "sinusoidFreqScaling", 0.35f } },
-                  0.28, LinearCurveMode::random,
+                  0.32, LinearCurveMode::random,
                   { 0.42, -0.76, 0.25, -0.48, 0.62, -0.31, 0.18 }),
+            make ("moderate_silver_lilt", "Silver Lilt", "Moderate",
+                  "A mostly odd-symmetric polynomial gives a clear third-harmonic lift while leaving the input note centered and stable.",
+                  "A 440 Hz sine at 0.50 peak, then a held woodwind or reed note.", "P", "LEPSCF",
+                  { { "a1", 0.78f }, { "a2", 0.0f }, { "a3", 0.42f },
+                    { "a4", 0.0f }, { "a5", 0.17f } }, 0.20),
             make ("extreme_neon_fold", "Neon Fold", "Extreme",
-                  "A deep, high-cycle sinusoid reshapes each input level into a dense, shifting harmonic pattern with deliberately obvious motion.",
-                  "A sustained 440 Hz sine at 0.50 peak, then a square wave.", "S", "LEPSCF",
-                  { { "depth", 0.88f }, { "frequency", 8.0f }, { "phase", 0.0f },
-                    { "sinusoidDepthScaling", 0.72f }, { "sinusoidFreqScaling", -0.68f } }),
+                  "A high-cycle sinusoid after clipping folds the waveform into a dense, bright pattern with a deliberately unstable, animated edge.",
+                  "A sustained 440 Hz sine at 0.50 peak or a square wave; hold the note and listen to the upper partials.", "SC", "LEPCSF",
+                  { { "depth", 0.82f }, { "frequency", 7.0f }, { "phase", 0.0f },
+                    { "sinusoidDepthScaling", 0.60f }, { "sinusoidFreqScaling", -0.55f },
+                    { "clipAmount", 0.38f }, { "threshold", 0.52f } }, 0.18),
             make ("extreme_crushed_ember", "Crushed Ember", "Extreme",
-                  "Large polynomial terms drive a hard clipping blend, giving simple notes a dense and forceful, nearly gated edge.",
-                  "A 120 Hz sine at 0.50 peak, then a saw wave.", "PC", "LEPSCF",
+                  "Large polynomial terms into hard clipping make simple notes dense and forceful, with strong extra tones on chords.",
+                  "A 120 Hz sine at 0.50 peak or the major triad; keep an eye on output peak.", "PC", "LEPSCF",
                   { { "a1", 0.38f }, { "a2", 0.25f }, { "a3", 0.65f }, { "a4", -0.20f },
-                    { "a5", 0.42f }, { "clipAmount", 0.88f }, { "threshold", 0.76f } }),
-            make ("extreme_broken_lattice", "Broken Lattice Full", "Extreme refinement",
-                  "A fixed irregular Linear contour, strong clipping, and a steep low-pass stage at full wet combine into a jagged, band-limited machine tone.",
-                  "The 240/360 Hz fifth at matched 0.20 RMS, then a saw wave.", "LCF", "LEPSCF",
-                  { { "linearSegments", 6.0f }, { "linearMaxDeviation", 0.72f },
-                    { "clipAmount", 0.90f }, { "threshold", 0.70f },
-                    { "filterCutoffHz", 5200.0f }, { "filterSlope", 24.0f } },
-                  0.12, LinearCurveMode::random,
-                  { -0.92, 0.83, -0.71, 0.96, -0.62, 0.77, -0.38 }),
-            make ("extreme_lattice_midmix", "Broken Lattice", "Extreme",
-                  "The irregular Linear/clipping/filter curve is blended at 0.55 Dry/Wet to retain strong intermodulation while reducing the full-wet level jump.",
-                  "The 240/360 Hz fifth at matched 0.20 RMS.", "LCF", "LEPSCF",
+                    { "a5", 0.42f }, { "clipAmount", 0.88f }, { "threshold", 0.76f } }, 0.0),
+            make ("extreme_broken_lattice", "Broken Lattice", "Extreme",
+                  "A fixed irregular Linear contour drives clipping before a steep low-pass stage; a 0.55 blend keeps its intermodulation and filtered saw bite manageable.",
+                  "The 240/360 Hz fifth at matched 0.20 RMS, then the band-limited saw.", "LCF", "LEPSCF",
                   { { "amount", 0.55f }, { "linearSegments", 6.0f },
                     { "linearMaxDeviation", 0.72f }, { "clipAmount", 0.90f },
                     { "threshold", 0.70f }, { "filterCutoffHz", 5200.0f },
                     { "filterSlope", 24.0f } }, 0.12, LinearCurveMode::random,
-                  { -0.92, 0.83, -0.71, 0.96, -0.62, 0.77, -0.38 })
+                  { -0.92, 0.83, -0.71, 0.96, -0.62, 0.77, -0.38 }),
+            make ("extreme_grand_mosaic", "Grand Mosaic", "Extreme",
+                  "All six stages act as one designed chain: uneven Linear bends, redirected exponential/log curvature, polynomial body, sinusoidal motion, clipping, and a final low-pass edge.",
+                  "A swelling fifth or guitar chord followed by a sustained note; compare its attack and release at two input levels.", "LEPSCF", "ELPSCF",
+                  { { "amount", 0.80f }, { "linearSegments", 6.0f },
+                    { "linearMaxDeviation", 0.38f }, { "singleCurve", -2.2f },
+                    { "splitCurve", 3.8f }, { "upperHalfReversal", 0.62f },
+                    { "lowerHalfReversal", 0.30f }, { "expLogMix", 0.34f },
+                    { "a1", 0.82f }, { "a2", 0.08f }, { "a3", 0.16f },
+                    { "a4", -0.04f }, { "a5", 0.09f }, { "depth", 0.24f },
+                    { "frequency", 3.2f }, { "phase", 30.0f },
+                    { "sinusoidDepthScaling", 0.20f }, { "sinusoidFreqScaling", -0.24f },
+                    { "clipAmount", 0.38f }, { "threshold", 0.56f },
+                    { "filterCutoffHz", 8800.0f }, { "filterSlope", 12.0f } },
+                  0.28, LinearCurveMode::random,
+                  { 0.24, -0.34, 0.42, -0.20, 0.31, -0.16, 0.08 })
         };
+
+        // Numbering is a bank identity, not candidate construction order: keep the
+        // three established pilot names in their existing slots when the bank is
+        // regenerated, even though the designs are grouped by intensity above.
+        const std::array<std::pair<std::string_view, std::string_view>, 12> bankFiles {
+            std::pair { "gentle_even_edge", "01 Soft Brass.pkdist" },
+            std::pair { "moderate_tidal_glass", "02 Tidal Glass.pkdist" },
+            std::pair { "extreme_broken_lattice", "03 Broken Lattice.pkdist" },
+            std::pair { "gentle_silk_ripple", "04 Silk Ripple.pkdist" },
+            std::pair { "gentle_soft_rim", "05 Soft Rim.pkdist" },
+            std::pair { "gentle_velvet_log", "06 Velvet Log.pkdist" },
+            std::pair { "moderate_amber_bend", "07 Amber Bend.pkdist" },
+            std::pair { "moderate_random_tide", "08 Random Tide.pkdist" },
+            std::pair { "moderate_silver_lilt", "09 Silver Lilt.pkdist" },
+            std::pair { "extreme_neon_fold", "10 Neon Fold.pkdist" },
+            std::pair { "extreme_crushed_ember", "11 Crushed Ember.pkdist" },
+            std::pair { "extreme_grand_mosaic", "12 Grand Mosaic.pkdist" }
+        };
+        for (const auto& bankFile : bankFiles)
+        {
+            const auto candidate = std::find_if (candidates.begin(), candidates.end(),
+                [&bankFile] (const Candidate& item) { return item.id == bankFile.first; });
+            if (candidate == candidates.end())
+                throw std::runtime_error ("Bank filename has no matching candidate: "
+                    + std::string (bankFile.first));
+            candidate->presetFileName = bankFile.second;
+        }
+        std::stable_sort (candidates.begin(), candidates.end(), [] (const Candidate& left,
+                                                                      const Candidate& right)
+        {
+            if (left.presetFileName.empty() || right.presetFileName.empty())
+                return left.presetFileName.empty() && ! right.presetFileName.empty();
+            return left.presetFileName < right.presetFileName;
+        });
+        return candidates;
     }
 
     void applyCommonSettings (PkDistAudioProcessor& processor, const Candidate& candidate)
@@ -338,8 +444,10 @@ namespace
         setBooleanParameter (processor, "removeDc", true);
         setNativeParameter (processor, "levelIndependence",
                             static_cast<float> (candidate.levelIndependence));
-        setNativeParameter (processor, "compansionAttackMs", 5.0f);
-        setNativeParameter (processor, "compansionReleaseMs", 150.0f);
+        // One millisecond is the lower legal native value for both controls;
+        // zero is outside the APVTS range and is intentionally never written.
+        setNativeParameter (processor, "compansionAttackMs", 1.0f);
+        setNativeParameter (processor, "compansionReleaseMs", 1.0f);
         setBooleanParameter (processor, "pluginOn", true);
 
         for (const auto* id : activeParameterIDs)
@@ -420,6 +528,17 @@ namespace
                 throw std::runtime_error (candidate.name + " parameter changed during preset restore: "
                     + name + " saved=" + value + " restored="
                     + (restoredValue == restoredValues.end() ? "<missing>" : restoredValue->second));
+        }
+
+        if (! candidate.presetFileName.empty())
+        {
+            for (const auto* name : { "LI - Attack", "LI - Release" })
+            {
+                const auto found = exportedValues.find (name);
+                if (found == exportedValues.end() || std::stod (found->second) != 1.0)
+                    throw std::runtime_error (candidate.name + " must save " + name
+                        + " at the 1 ms minimum native value");
+            }
         }
 
         const auto actual = restored.getTransferCurveParameters();
@@ -941,9 +1060,7 @@ namespace
 
     bool isPilotCandidate (const Candidate& candidate)
     {
-        return candidate.id == "gentle_even_edge"
-            || candidate.id == "moderate_tidal_glass"
-            || candidate.id == "extreme_lattice_midmix";
+        return ! candidate.presetFileName.empty();
     }
 
     void writeComparisonSheet (const std::filesystem::path& folder,
@@ -966,19 +1083,18 @@ namespace
         std::ofstream sheet (folder / "Comparison Sheet.md", std::ios::binary);
         if (! sheet)
             throw std::runtime_error ("Could not create Comparison Sheet.md");
-        sheet << "# pkDist pilot preset comparison\n\n"
-              << "Generated by `PresetTestHarness/PresetSoundDesignHarness.cpp`. All plotted/analysed values are code-rendered; no Max listening was performed by the harness.\n\n"
-              << "## Test conditions\n\n"
-              << "- Sample rate: 48 kHz; 32-bit float stereo WAV audition files (mono signal copied equally to L/R).\n"
-              << "- Single sines: 120 Hz and 440 Hz at 0.12 and 0.50 peak.\n"
-              << "- Intervals: 240/320 Hz fourth and 240/360 Hz fifth. Triads: 240/300/360 Hz major and 240/288/360 Hz minor. Each chord input is scaled to 0.20 RMS, so major/minor are level matched.\n"
-              << "- Saw and square: 120 Hz fundamentals, Fourier-limited below 0.45 Nyquist (21.6 kHz), scaled to 0.35 peak.\n"
-              << "- ADSR: 440 Hz sine, 240/360 Hz fifth, and 120 Hz band-limited saw. 100 ms linear attack, 150 ms decay to 0.55 sustain, sustain through 1.00 s, then 300 ms release.\n"
-              << "- Each kernel is warmed for one second on the steady tests. Output is shifted by `getLatencySamples()` before measurements. FFT uses a Hann window, 32768 points, 8–20 kHz upper-band integration, and harmonic bins gathered around each target partial.\n"
-              << "- Candidates use Oversampling 4x on, Remove DC on, RMS Level Compensation off, and both curve-normalization switches on. Dry/Wet is 1.00 except the selected Broken Lattice refinement at 0.55. Level Independence varies only where listed in the candidate table.\n\n"
-              << "## Pilot designs and measured distinctions\n\n"
-              << "| Intensity / preset | Active stages | Input to try first | 440 Hz sine, 0.50 peak: harmonic energy; E/O; strongest partials | Fifth: note changes; strongest new peaks | Saw / square upper band change | ADSR sine RMS change A/D/S/R |\n"
-              << "|---|---|---|---|---|---:|---|\n";
+        sheet << "# pkDist 12-preset bank comparison\n\n"
+              << "Generated by `_Presets/Preset Test Harness/PresetSoundDesignHarness.cpp`. Spectra, levels and envelope changes are offline code measurements; no new Max or Poikilophone listening was performed by the harness.\n\n"
+              << "## Test and bank conditions\n\n"
+              << "- 48 kHz; 32-bit float stereo audition files (mono test signals copied equally to L/R).\n"
+              << "- Single sines: 120 Hz and 440 Hz at 0.12 and 0.50 peak; fourth 240/320 Hz and fifth 240/360 Hz; major 240/300/360 Hz and minor 240/288/360 Hz triads, each chord at 0.20 RMS.\n"
+              << "- Saw and square: 120 Hz fundamentals, Fourier-limited below 21.6 kHz, scaled to 0.35 peak. ADSR tests use a 440 Hz sine, the fifth and a band-limited saw: 100 ms attack, 150 ms decay to 0.55, sustain to 1.00 s, then 300 ms release.\n"
+              << "- Steady signals are warmed for one second. Captures are latency-aligned with `getLatencySamples()`. FFT uses a Hann window, 32768 points, harmonic-bin integration, and 8–20 kHz upper-band energy.\n"
+              << "- Every bank preset uses Oversampling 4x on, Remove DC on, RMS Level Compensation off, and both curve-normalization switches on. LI Attack and Release are both 1 ms, the lowest legal native values (the range begins at 1 ms; zero is invalid). The historical Soft Brass reference retains its original 5/150 ms timing and is not a bank preset.\n"
+              << "- LI Compansion Ratio is the native 0–1 slider; displayed ratios below are converted using pkDist's mapping. Dry/Wet is 1.00 except Broken Lattice at 0.55 and Grand Mosaic at 0.80.\n\n"
+              << "## Preset designs and measurements\n\n"
+              << "| # / intensity / preset | Active stages / order | LI ratio; Attack/Release | Description and first input | 440 Hz sine, 0.50 peak: harmonics; E/O; strongest partials | Fifth: RMS change; note changes; largest new peaks | Saw / square upper-band change | ADSR sine RMS A/D/S/R |\n"
+              << "|---|---|---|---|---|---|---:|---|\n";
         for (const auto& candidate : candidates)
         {
             if (! isPilotCandidate (candidate))
@@ -988,20 +1104,65 @@ namespace
             const auto& saw = findMetric (metrics, candidate.id, "Band-limited saw 120 Hz, 0.35 peak");
             const auto& square = findMetric (metrics, candidate.id, "Band-limited square 120 Hz, 0.35 peak");
             const auto& env = findMetric (metrics, candidate.id, "ADSR sine 440 Hz");
-            sheet << "| " << candidate.intensity << " — **" << candidate.name << "** | `"
-                  << activeLetters (candidate) << "` | " << candidate.tryFirst << " | "
-                  << dbText (sine.harmonicTotalDb) << " dBc; " << dbText (sine.evenOddDb)
-                  << " dB; " << sine.dominantHarmonics << " | " << fifth.noteChanges << "; "
+            std::ostringstream ratio;
+            ratio << std::fixed << std::setprecision (2) << compansionRatioFromSlider (
+                candidate.levelIndependence) << ":1 (" << candidate.levelIndependence << ")";
+            sheet << "| " << candidate.presetFileName.substr (0, candidate.presetFileName.size() - 7)
+                  << " — " << candidate.intensity << " — **" << candidate.name << "** | `"
+                  << activeLetters (candidate) << "` / `" << candidate.order << "` | "
+                  << ratio.str() << "; 1/1 ms | " << candidate.description << " Try: "
+                  << candidate.tryFirst << " | " << dbText (sine.harmonicTotalDb) << " dBc; "
+                  << dbText (sine.evenOddDb) << " dB; " << sine.dominantHarmonics << " | "
+                  << dbText (fifth.rmsDeltaDb) << " dB RMS; " << fifth.noteChanges << "; "
                   << fifth.newPeaks << " | saw " << dbText (saw.highBandDeltaDb)
                   << " dB / square " << dbText (square.highBandDeltaDb) << " dB | "
-                  << dbText (env.envelopeRmsDeltaDb[0])
-                  << "/" << dbText (env.envelopeRmsDeltaDb[1]) << "/"
+                  << dbText (env.envelopeRmsDeltaDb[0]) << "/"
+                  << dbText (env.envelopeRmsDeltaDb[1]) << "/"
                   << dbText (env.envelopeRmsDeltaDb[2]) << "/"
                   << dbText (env.envelopeRmsDeltaDb[3]) << " dB |\n";
         }
 
-        sheet << "\n## Quiet/loud and triad detail\n\n"
-              << "| Preset | 120 Hz sine RMS Δ quiet → loud | 440 Hz sine RMS Δ quiet → loud | Fourth: off-series peaks | Major triad: off-series peaks | Minor triad: off-series peaks |\n"
+        sheet << "\n## Deliberately tested alternatives (not exported)\n\n"
+              << "These six hand-authored alternatives were rendered through the same restored-state path and signal bank, then left out of the 12-file bank because the selected designs gave a more useful balance of intensity and distinct character. Their full measurements are in `comparison.csv`.\n\n"
+              << "| Alternative | Stages | 440 Hz / 0.50 peak harmonic total; E/O; dominant partials | Fifth RMS change and new peaks | Saw upper-band change | ADSR sine A/D/S/R |\n"
+              << "|---|---|---|---|---:|---|\n";
+        for (const auto& candidate : candidates)
+        {
+            if (candidate.intensity.rfind ("Trial ", 0) != 0)
+                continue;
+            const auto& sine = findMetric (metrics, candidate.id, "Sine 440 Hz, 0.50 peak");
+            const auto& fifth = findMetric (metrics, candidate.id, "Fifth 240+360 Hz, 0.20 RMS");
+            const auto& saw = findMetric (metrics, candidate.id, "Band-limited saw 120 Hz, 0.35 peak");
+            const auto& env = findMetric (metrics, candidate.id, "ADSR sine 440 Hz");
+            sheet << "| " << candidate.name << " | `" << activeLetters (candidate) << "` | "
+                  << dbText (sine.harmonicTotalDb) << " dBc; " << dbText (sine.evenOddDb)
+                  << " dB; " << sine.dominantHarmonics << " | " << dbText (fifth.rmsDeltaDb)
+                  << " dB; " << fifth.newPeaks << " | " << dbText (saw.highBandDeltaDb)
+                  << " dB | " << dbText (env.envelopeRmsDeltaDb[0]) << "/"
+                  << dbText (env.envelopeRmsDeltaDb[1]) << "/"
+                  << dbText (env.envelopeRmsDeltaDb[2]) << "/"
+                  << dbText (env.envelopeRmsDeltaDb[3]) << " dB |\n";
+        }
+
+        sheet << "\n## Gentle floor: dry and original Soft Brass comparison\n\n"
+              << "The next table uses a 440 Hz sine at 0.12 peak. Output RMS columns are the actual, unmatched levels; the WAV comparison set includes dry, original Soft Brass and all four redesigned gentle presets normalized to one shared RMS target, so loudness alone cannot explain the tone comparison. `n/a` means the measured harmonic energy is too low for a stable even/odd ratio.\n\n"
+              << "| Signal | Output RMS (actual) | RMS Δ | Harmonic energy | Even/odd | Dominant harmonics |\n"
+              << "|---|---:|---:|---:|---:|---|\n";
+        for (const auto& candidate : candidates)
+        {
+            if (candidate.id != "original_soft_brass_reference"
+                && candidate.intensity != "Gentle")
+                continue;
+            const auto& metric = findMetric (metrics, candidate.id, "Sine 440 Hz, 0.12 peak");
+            sheet << "| " << candidate.name << " | " << std::fixed << std::setprecision (6)
+                  << metric.outputRms << " | " << dbText (metric.rmsDeltaDb) << " dB | "
+                  << dbText (metric.harmonicTotalDb) << " dBc | "
+                  << dbText (metric.evenOddDb) << " dB | " << metric.dominantHarmonics << " |\n";
+        }
+
+        sheet << "\n## Quiet/loud, interval and triad detail\n\n"
+              << "Actual RMS and peak for every signal are in `comparison.csv`. These rows show RMS change from input and the measured off-series chord peaks, not a subjective consonance score.\n\n"
+              << "| Preset | 120 Hz sine Δ quiet → loud | 440 Hz sine Δ quiet → loud | Fourth peaks | Major triad peaks | Minor triad peaks |\n"
               << "|---|---:|---:|---|---|---|\n";
         for (const auto& candidate : candidates)
         {
@@ -1014,61 +1175,35 @@ namespace
             const auto& fourth = findMetric (metrics, candidate.id, "Fourth 240+320 Hz, 0.20 RMS");
             const auto& major = findMetric (metrics, candidate.id, "Major triad 240+300+360 Hz, 0.20 RMS");
             const auto& minor = findMetric (metrics, candidate.id, "Minor triad 240+288+360 Hz, 0.20 RMS");
-            sheet << "| **" << candidate.name << "** | " << dbText (quiet120.rmsDeltaDb) << " → "
-                  << dbText (loud120.rmsDeltaDb) << " dB | " << dbText (quiet440.rmsDeltaDb)
-                  << " → " << dbText (loud440.rmsDeltaDb) << " dB | " << fourth.newPeaks
-                  << " | " << major.newPeaks << " | " << minor.newPeaks << " |\n";
+            sheet << "| **" << candidate.name << "** | " << dbText (quiet120.rmsDeltaDb)
+                  << " → " << dbText (loud120.rmsDeltaDb) << " dB | "
+                  << dbText (quiet440.rmsDeltaDb) << " → " << dbText (loud440.rmsDeltaDb)
+                  << " dB | " << fourth.newPeaks << " | " << major.newPeaks
+                  << " | " << minor.newPeaks << " |\n";
         }
 
-        const auto& fullWetLattice = findMetric (metrics, "extreme_broken_lattice",
-                                                  "Fifth 240+360 Hz, 0.20 RMS");
-        const auto& refinedLattice = findMetric (metrics, "extreme_lattice_midmix",
-                                                  "Fifth 240+360 Hz, 0.20 RMS");
-        const auto& fullWetSaw = findMetric (metrics, "extreme_broken_lattice",
-                                              "Band-limited saw 120 Hz, 0.35 peak");
-        const auto& refinedSaw = findMetric (metrics, "extreme_lattice_midmix",
-                                              "Band-limited saw 120 Hz, 0.35 peak");
-        sheet << "\nRefinement: the full-wet Lattice candidate raised the 0.20 RMS fifth by "
-              << dbText (fullWetLattice.rmsDeltaDb) << " dB RMS and "
-              << dbText (fullWetLattice.peakDeltaDb) << " dB peak. At Dry/Wet 0.55, the selected "
-              << "Broken Lattice raises it by " << dbText (refinedLattice.rmsDeltaDb)
-              << " dB RMS and " << dbText (refinedLattice.peakDeltaDb)
-              << " dB peak; the saw's upper-band change moves from "
-              << dbText (fullWetSaw.highBandDeltaDb) << " to "
-              << dbText (refinedSaw.highBandDeltaDb)
-              << " dB. This keeps the distinctive clipping/intermodulation while reducing the raw level jump.\n\n";
-
-        sheet << "\n## Full-bank notes\n\n"
-              << "The CSV contains one row for every candidate/signal pair, including output RMS and peak at their actual un-matched levels. `new_off_series_peaks` lists detected chord peaks outside the input notes' harmonic series (frequency and dBc relative to the first input note). Sine even/odd ratios exclude DC and the fundamental; entries below -60 dBc are marked as too small to interpret. `input_note_changes_db` compares each chord fundamental against its corresponding input note. `upper_band_delta_db` is output minus input energy from 8–20 kHz; it is `n/a` when a pure-sine input has no measurable energy in that band.\n\n"
-              << "For an amplitude-modulated input, the final four CSV columns are output/input RMS changes over attack (0–100 ms), decay (100–250 ms), sustain (350–950 ms), and release (1000–1300 ms). These are measured windows, not listening claims.\n\n"
-              << "## Listening distinction\n\n"
-              << "The measurements can identify harmonic balance, level changes, note retention, intermodulation peaks, upper-band loss/addition, and envelope-dependent gain. They cannot decide whether a preset feels musical or pleasing. Listen to the level-matched clips in Max before treating the descriptive sound words as host-confirmed.\n\n"
-              << "The pilots are named `Soft Brass`, `Tidal Glass`, and `Broken Lattice`. Their descriptions and suggested inputs are in `Preset Notes.md`. Other candidates remain evaluation-only in the ignored build workspace.\n\n"
-              << "## Rerun\n\n"
-              << "From the pkDist project root:\n\n"
-              << "```sh\n"
+        sheet << "\n## Measurement interpretation\n\n"
+              << "Sine even/odd energy excludes DC and the fundamental. A centered odd-symmetric curve generally adds odd harmonics; the asymmetric polynomial/Linear and exponential/log shapes can add even components. Values below -60 dBc are too small for a reliable E/O ratio. Upper-band change is output minus input energy from 8–20 kHz and is `n/a` when the pure-sine input has no measurable band energy. `new_off_series_peaks` lists detected chord peaks outside the input notes' harmonic series, referenced to the lowest input note.\n\n"
+              << "The final four CSV columns report output/input RMS changes over attack (0–100 ms), decay (100–250 ms), sustain (350–950 ms), and release (1000–1300 ms). These are measurements from the offline kernel, not host-listening claims. Level-matched clips are peak-safe; raw clips preserve actual output level.\n\n"
+              << "## Max audition and listening distinction\n\n"
+              << "Load the 12 numbered files from `_Presets/` in Max or the Poikilophone and judge timbre, feel and musical appeal there. For the gentle comparison, audition both the 440 Hz / 0.12 peak and 120 Hz / 0.50 peak sets: each has a dry file, the original Soft Brass reference, and the four redesigned gentle presets, all normalized to one shared RMS target within that set. The stronger 120 Hz comparison is included because Soft Rim's clipping response becomes more apparent as the input reaches its threshold. The harness measured the level and spectrum; it did not listen in either host.\n\n"
+              << "## Rerun\n\nFrom the project root:\n\n```sh\n"
               << "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64\n"
               << "cmake --build build --config Release --target pkDist_preset_sound_design_harness\n"
-              << "build/pkDist_preset_sound_design_harness --work-dir build/preset-sound-design --preset-dir _Presets\n"
-              << "```\n\n"
-              << "The harness writes final `.pkdist` presets to `_Presets/`, and the comparison sheet and audition WAVs to `_Presets/Preset Harness Results/`. Candidate XML and intermediate analysis are regenerated under ignored `build/preset-sound-design/`. Existing user presets are not deleted; the three pilot filenames are overwritten on rerun.\n";
+              << "build/pkDist_preset_sound_design_harness --work-dir build/preset-sound-design --preset-dir _Presets\n```\n\n"
+              << "The harness overwrites only the 12 numbered bank files and its own files in `_Presets/Preset Harness Results/12-Preset Bank/`. Other files in `_Presets/` remain untouched; intermediate candidate presets and `candidate-summary.csv` are written under ignored `build/preset-sound-design/`.\n";
 
         std::ofstream notes (folder / "Preset Notes.md", std::ios::binary);
         if (! notes)
             throw std::runtime_error ("Could not create Preset Notes.md");
-        notes << "# pkDist pilot presets\n\n"
-              << "All three presets keep Oversampling 4x, Remove DC, Normalize Final TC, and Normalize Multiple TC Stages on, with RMS Level Compensation off. Each uses one to three active stages. The proposed descriptions below are design intent informed by the offline measurements; they are not claims of having been heard in Max.\n\n"
-              << "## Soft Brass — gentle\n\n"
-              << "A lightly asymmetric polynomial tilt adds restrained even-harmonic body while preserving the note. Try it first on a 440 Hz sine at 0.12 peak, then on a clean vocal or picked guitar.\n\n"
-              << "## Tidal Glass — moderate\n\n"
-              << "A fifth-order polynomial feeds a depth-scaled sinusoid for a more obvious glassy edge, with mild Level Independence helping the curve react more consistently across input levels. Try the level-matched 240/360 Hz fifth first.\n\n"
-              << "## Broken Lattice — extreme\n\n"
-              << "A saved six-segment Linear contour drives clipping before a steep low-pass stage; 0.55 Dry/Wet keeps its strong new tones and filtered saw character while reducing the full-wet output jump. Try the 240/360 Hz fifth or the band-limited saw.\n\n"
-              << "## Max audition check\n\n"
-              << "1. Load the Release ARM64 VST3 in a fresh Max `mcs.vst~` instance. Feed a sine or the supplied `Fifth`/`Saw` dry WAV.\n"
-              << "2. Load each pilot from `_Presets/` in turn. Keep host input gain and all plug-in settings fixed; RMS Level Compensation is off. Broken Lattice deliberately uses 0.55 Dry/Wet; the other two are fully wet.\n"
-              << "3. Compare at the same playback level first. Then use the level-matched WAV set for tone-only comparison and the raw WAV set to hear the actual output level.\n"
-              << "4. Listen for stability across quiet/loud inputs and for changes through attack, sustain, and release. Record whether the measured descriptions sound accurate and whether the interval tones remain clear.\n";
+        notes << "# pkDist 12-preset bank\n\n"
+              << "All 12 bank files use Oversampling 4x, Remove DC, and both curve-normalization switches on; RMS Level Compensation is off. LI Attack and Release are set to 1 ms, the lowest legal native setting (zero is unsupported). Compansion Ratio varies by preset. There are five one-stage presets, six with two or three stages, and one all-six chain.\n\n"
+              << "The following descriptions are design intent supported by offline measurements, not claims of listening in Max or on the Poikilophone. Each bank preset is listed with its suggested first input in the comparison sheet. The historic Soft Brass pilot is included in analysis only, not among the 12 files.\n\n"
+              << "## Max/Poikilophone check\n\n"
+              << "1. Load the Release ARM64 VST3 in Max and open a fresh `mcs.vst~` instance. Load two presets from `_Presets/`, first Soft Brass and Tidal Glass.\n"
+              << "2. For the gentle floor, compare both matched sets in `Audio/`: the 440 Hz sine at 0.12 peak and the 120 Hz sine at 0.50 peak. Each set contains dry, the historical reference, and all four redesigned gentle presets. Then try each preset on its suggested musical input.\n"
+              << "3. For LI behavior, compare quiet and loud notes and a swelling/fading signal with host input gain fixed. Attack and Release should both read 1 ms; Ratio differs by preset.\n"
+              << "4. Compare level-matched clips for tone, then raw clips for actual output-level behavior. The final musicality and intensity judgments are yours in the hosts.\n";
         juce::ignoreUnused (signals);
     }
 
@@ -1077,8 +1212,9 @@ namespace
                              const std::vector<Signal>& signals,
                              const std::map<std::string, std::map<std::string, RenderedSignal>>& renders)
     {
-        const std::array<std::string, 2> auditionSignals {
-            "Fifth 240+360 Hz, 0.20 RMS", "Band-limited saw 120 Hz, 0.35 peak"
+        const std::array<std::string, 4> auditionSignals {
+            "Fifth 240+360 Hz, 0.20 RMS", "Band-limited saw 120 Hz, 0.35 peak",
+            "Sine 440 Hz, 0.12 peak", "Sine 120 Hz, 0.50 peak"
         };
         for (const auto& signalName : auditionSignals)
         {
@@ -1089,9 +1225,18 @@ namespace
             if (signal == signals.end())
                 throw std::runtime_error ("Missing audition signal " + signalName);
 
+            const auto isInAuditionSet = [&] (const Candidate& candidate)
+            {
+                if (signalName == "Sine 440 Hz, 0.12 peak"
+                    || signalName == "Sine 120 Hz, 0.50 peak")
+                    return candidate.id == "original_soft_brass_reference"
+                        || candidate.intensity == "Gentle";
+                return isPilotCandidate (candidate);
+            };
+
             std::vector<double> safeRms;
             for (const auto& candidate : candidates)
-                if (isPilotCandidate (candidate))
+                if (isInAuditionSet (candidate))
                 {
                     const auto& rendered = renders.at (candidate.id).at (signalName);
                     const auto rms = rmsOf (rendered.output);
@@ -1102,17 +1247,24 @@ namespace
             const auto dry = repeatForAudition (renders.at (candidates.front().id).at (signalName).input);
             const auto safeTarget = std::min (targetRms, rmsOf (dry)
                 * std::min (1.0, 0.90 / std::max (peakOf (dry), 1.0e-12)));
-            const auto slug = signalName.find ("Fifth") == 0 ? "Fifth" : "Saw";
-            writeFloatStereoWave (folder / (std::string ("Dry - ") + slug + ".wav"), dry,
+            const std::string slug = signalName.find ("Fifth") == 0 ? "Fifth"
+                                   : signalName.find ("Band-limited saw") == 0 ? "Saw"
+                                   : signalName == "Sine 120 Hz, 0.50 peak"
+                                       ? "Gentle 120 Hz Loud Sine" : "Gentle 440 Sine";
+            const auto dryName = slug == "Gentle 440 Sine" || slug == "Gentle 120 Hz Loud Sine"
+                ? slug + " - Dry.wav"
+                : std::string ("Dry - ") + slug + ".wav";
+            writeFloatStereoWave (folder / dryName, dry,
                 safeTarget / std::max (rmsOf (dry), 1.0e-12));
 
             for (const auto& candidate : candidates)
-                if (isPilotCandidate (candidate))
+                if (isInAuditionSet (candidate))
                 {
                     const auto& rendered = renders.at (candidate.id).at (signalName);
                     const auto raw = repeatForAudition (rendered.output);
-                    writeFloatStereoWave (folder / (candidate.name + " - " + slug + " - raw.wav"), raw);
-                    writeFloatStereoWave (folder / (candidate.name + " - " + slug
+                    const auto baseName = std::string (slug) + " - " + candidate.name;
+                    writeFloatStereoWave (folder / (baseName + " - raw.wav"), raw);
+                    writeFloatStereoWave (folder / (baseName
                         + " - level matched.wav"), raw, safeTarget / std::max (rmsOf (raw), 1.0e-12));
                 }
         }
@@ -1123,6 +1275,30 @@ namespace
     {
         const auto candidates = makeCandidates();
         const auto signals = makeSignalBank();
+        std::array<int, 3> intensityCounts {};
+        int singleStageCount = 0;
+        int twoOrThreeStageCount = 0;
+        int allSixStageCount = 0;
+        for (const auto& candidate : candidates)
+        {
+            if (! isPilotCandidate (candidate))
+                continue;
+            const auto intensityIndex = candidate.intensity == "Gentle" ? 0
+                : candidate.intensity == "Moderate" ? 1 : 2;
+            ++intensityCounts[static_cast<size_t> (intensityIndex)];
+            const auto activeCount = static_cast<int> (std::count (
+                candidate.active.begin(), candidate.active.end(), true));
+            if (activeCount == 1)
+                ++singleStageCount;
+            else if (activeCount >= 2 && activeCount <= 3)
+                ++twoOrThreeStageCount;
+            else if (activeCount == 6)
+                ++allSixStageCount;
+        }
+        if (intensityCounts != std::array<int, 3> { 4, 4, 4 }
+            || singleStageCount != 5 || twoOrThreeStageCount != 6 || allSixStageCount != 1)
+            throw std::runtime_error ("The selected bank must contain four presets per intensity, "
+                "five single-stage, six two/three-stage, and one all-six-stage design");
         std::filesystem::create_directories (workFolder / "candidate-presets");
         std::filesystem::create_directories (presetFolder);
 
@@ -1137,25 +1313,36 @@ namespace
             const auto presetPath = workFolder / "candidate-presets" / (candidate.id + ".pkdist");
             PkDistAudioProcessor restored;
             verifyPresetRoundTrip (candidate, builder, presetPath, restored);
+            PkDistAudioProcessor finalCheck;
+            auto* renderState = &restored;
 
-            const std::string finalName = candidate.id == "gentle_even_edge" ? "01 Soft Brass.pkdist"
-                : candidate.id == "moderate_tidal_glass" ? "02 Tidal Glass.pkdist"
-                : candidate.id == "extreme_lattice_midmix" ? "03 Broken Lattice.pkdist" : "";
-            if (! finalName.empty())
+            if (! candidate.presetFileName.empty())
             {
-                const auto finalPath = presetFolder / finalName;
+                const auto finalPath = presetFolder / candidate.presetFileName;
                 writeTextFile (finalPath, readTextFile (presetPath));
-                PkDistAudioProcessor finalCheck;
                 juce::String finalError;
                 if (! finalCheck.loadPresetXmlText (juce::String::fromUTF8 (
                         readTextFile (finalPath).c_str()), finalError))
                     throw std::runtime_error ("Final preset failed reader validation: " + finalError.toStdString());
+                const auto finalCurve = finalCheck.getTransferCurveParameters();
+                const auto expectedOrder = [&]
+                {
+                    auto order = defaultTransferCurveStageOrder;
+                    parseTransferCurveStageOrder (candidate.order, order);
+                    return order;
+                }();
+                if (finalCurve.stageOrder != expectedOrder
+                    || finalCurve.linearMode != candidate.linearMode
+                    || finalCurve.linearRandomFractions != candidate.deviations)
+                    throw std::runtime_error (candidate.name
+                        + " final bank file changed Stage Order, Linear mode, or deviations");
+                renderState = &finalCheck;
                 finalPresetPaths[candidate.id] = finalPath;
             }
 
             for (const auto& signal : signals)
             {
-                auto rendered = render (restored, signal);
+                auto rendered = render (*renderState, signal);
                 metrics.push_back (analyze (candidate, signal, rendered));
                 renders[candidate.id].emplace (signal.name, std::move (rendered));
             }
@@ -1163,23 +1350,27 @@ namespace
                       << candidate.order << ", " << activeLetters (candidate) << ")\n";
         }
 
-        const auto resultsFolder = presetFolder / "Preset Harness Results";
+        const auto resultsFolder = presetFolder / "Preset Harness Results" / "12-Preset Bank";
         writeComparisonSheet (resultsFolder, candidates, metrics, signals);
         writeAuditionClips (resultsFolder / "Audio", candidates, signals, renders);
 
         std::ofstream summary (workFolder / "candidate-summary.csv", std::ios::binary);
-        summary << "candidate,intensity,name,active_stages,stage_order,level_independence,preset_path\n";
+        summary << "candidate,intensity,name,active_stages,stage_order,level_independence,attack_ms,release_ms,preset_path\n";
         for (const auto& candidate : candidates)
         {
             const auto found = finalPresetPaths.find (candidate.id);
+            const auto attack = candidate.id == "original_soft_brass_reference" ? 5.0 : 1.0;
+            const auto release = candidate.id == "original_soft_brass_reference" ? 150.0 : 1.0;
             summary << csvQuote (candidate.id) << ',' << csvQuote (candidate.intensity) << ','
                     << csvQuote (candidate.name) << ',' << csvQuote (activeLetters (candidate)) << ','
                     << csvQuote (candidate.order) << ',' << candidate.levelIndependence << ','
+                    << attack << ',' << release << ','
                     << csvQuote (found == finalPresetPaths.end() ? "evaluation candidate only"
                         : found->second.string()) << '\n';
         }
         std::cout << "Signals per candidate: " << signals.size() << "\n"
                   << "Candidate metrics: " << (workFolder / "candidate-summary.csv") << "\n"
+                  << "Final bank presets: " << finalPresetPaths.size() << "\n"
                   << "Comparison sheet: " << (resultsFolder / "Comparison Sheet.md") << "\n"
                   << "Audio clips: " << (resultsFolder / "Audio") << "\n";
         return 0;

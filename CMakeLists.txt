@@ -102,7 +102,7 @@ add_test(NAME pkDist_low_pass_tests COMMAND pkDist_low_pass_tests)
 # through the processor's reader, then renders the shared signal bank via the
 # production curve preparation and DSP kernel.
 add_executable(pkDist_preset_sound_design_harness
-    PresetTestHarness/PresetSoundDesignHarness.cpp)
+    "_Presets/Preset Test Harness/PresetSoundDesignHarness.cpp")
 target_compile_features(pkDist_preset_sound_design_harness PRIVATE cxx_std_17)
 target_compile_definitions(pkDist_preset_sound_design_harness PRIVATE
     PKDIST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

@@ -38,8 +38,8 @@
     <PARAM id="Remove DC" value="1"/>
     <PARAM id="Stage Order" value="0"/>
     <PARAM id="LI - Compansion Ratio" value="0.18000000715255737"/>
-    <PARAM id="LI - Attack" value="5"/>
-    <PARAM id="LI - Release" value="149.99998474121094"/>
+    <PARAM id="LI - Attack" value="1"/>
+    <PARAM id="LI - Release" value="1"/>
     <PARAM id="Plugin On" value="1"/>
   </parameters>
   <linearDeviations mode="twoSegment">

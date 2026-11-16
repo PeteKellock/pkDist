@@ -492,6 +492,13 @@ void PkDistAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     targets.normalizationGain = normalizationTarget;
     targets.dcMix = removeDcParameter->load (std::memory_order_relaxed);
     targets.oversamplingEnabled = oversamplingParameter->load (std::memory_order_relaxed) >= 0.5f;
+    targets.finalOutputTransitionSequence = finalOutputTransitionSequence.load (
+        std::memory_order_acquire);
+    // Preparation is ready only when the published curve represents every current
+    // curve parameter and, when enabled, its RMS result belongs to that generation.
+    targets.finalOutputTransitionReady = ! batchActive
+        && preparedMatchesRequest
+        && sameCurveParameters (rawSnapshot, preparedSnapshot.parameters);
 
     const auto numSamples = buffer.getNumSamples();
     dspKernel.process (buffer, getTotalNumInputChannels(), targets);
@@ -679,12 +686,14 @@ void PkDistAudioProcessor::setLinearRandomFractions (
     publishRandomFractions (fractions);
 }
 
-void PkDistAudioProcessor::beginRandomizationUpdate() noexcept
+void PkDistAudioProcessor::beginRandomizationUpdate (bool fadeFinalOutput) noexcept
 {
     // Publish pending first, then activate the guard: a worker that observes
     // either flag knows it must not prepare a partial randomized curve.
     randomizationUpdatePending.store (true, std::memory_order_release);
     randomizationBatchActive.store (true, std::memory_order_release);
+    if (fadeFinalOutput)
+        finalOutputTransitionSequence.fetch_add (1, std::memory_order_acq_rel);
 }
 
 void PkDistAudioProcessor::endRandomizationUpdate() noexcept
@@ -1370,6 +1379,9 @@ void PkDistAudioProcessor::getStateInformation (juce::MemoryBlock& destination)
     for (size_t i = 0; i < fractions.size(); ++i)
         state.setProperty ("linearRandomFraction" + juce::String (static_cast<int> (i)),
                            juce::String (doubleToRoundTripText (fractions[i])), nullptr);
+    // Keep the name beside the same per-instance values Max already stores. It
+    // is descriptive metadata only and never participates in DSP or parameters.
+    state.setProperty ("lastLoadedPresetName", getLastLoadedPresetName(), nullptr);
     std::unique_ptr<juce::XmlElement> xml (state.createXml());
     // JUCE's binary wrapper is the format expected by host session callbacks.
     copyXmlToBinary (*xml, destination);
@@ -1390,6 +1402,10 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         // Read metadata before replacing APVTS: replacement can notify listeners
         // and affect dependent state such as Linear random-mode generation.
         const auto restoredState = juce::ValueTree::fromXml (*xml);
+        // Older sessions have no name property; empty means the editor should
+        // display its neutral "No preset loaded" placeholder.
+        const auto restoredPresetName = restoredState.getProperty (
+            "lastLoadedPresetName", juce::String()).toString();
         // Capture custom values before replaceState emits parameter callbacks.
         const auto restoreRandomMode = static_cast<bool> (
             restoredState.getProperty ("linearRandomMode", false));
@@ -1507,7 +1523,39 @@ void PkDistAudioProcessor::setStateInformation (const void* data, int sizeInByte
         publishRandomFractions (restoredFractions);
         restoringState.store (false, std::memory_order_release);
         enforceCompansionRelease (false);
+        setLastLoadedPresetName (restoredPresetName);
     }
+}
+
+void PkDistAudioProcessor::setLastLoadedPresetName (const juce::String& name)
+{
+    {
+        const juce::ScopedLock lock (presetNameLock);
+        lastLoadedPresetName = name;
+    }
+
+    // Update immediately for editor/save callbacks already on JUCE's message
+    // thread; host restoration may arrive on another thread, so marshal that
+    // case through AsyncUpdater. The processor retains the value either way.
+    if (auto* manager = juce::MessageManager::getInstanceWithoutCreating();
+        manager != nullptr && manager->isThisTheMessageThread())
+        handleAsyncUpdate();
+    else
+        triggerAsyncUpdate();
+}
+
+juce::String PkDistAudioProcessor::getLastLoadedPresetName() const
+{
+    const juce::ScopedLock lock (presetNameLock);
+    return lastLoadedPresetName;
+}
+
+void PkDistAudioProcessor::handleAsyncUpdate()
+{
+    // Query the active editor only on the message thread. If no editor is open,
+    // the processor retains the name and a future editor reads it at creation.
+    if (auto* editor = dynamic_cast<PkDistAudioProcessorEditor*> (getActiveEditor()))
+        editor->setLoadedPresetName (getLastLoadedPresetName());
 }
 
 // ======================================================================================================
@@ -1731,7 +1779,11 @@ bool PkDistAudioProcessor::loadPresetXmlText (const juce::String& xmlText,
     std::unique_ptr<juce::XmlElement> stateXml (stagedState.createXml());
     juce::MemoryBlock stateData;
     copyXmlToBinary (*stateXml, stateData);
+    // Validation is complete before asking the audio thread to fade. This shared
+    // batch path also blocks the worker until all loaded custom state is in place.
+    beginRandomizationUpdate (true);
     setStateInformation (stateData.getData(), static_cast<int> (stateData.getSize()));
+    endRandomizationUpdate();
     errorMessage.clear();
     return true;
 }
