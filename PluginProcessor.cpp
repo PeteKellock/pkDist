@@ -1554,7 +1554,10 @@ juce::String PkDistAudioProcessor::createPresetXmlText()
         deviationsElement->addChildElement (deviation);
     }
     root.addChildElement (deviationsElement);
-    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + root.toString() + "\n";
+    auto textFormat = juce::XmlElement::TextFormat{}.withoutHeader();
+    textFormat.newLineChars = "\n";
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+         + root.toString (textFormat);
 }
 
 // ======================================================================================================

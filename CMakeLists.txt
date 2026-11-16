@@ -98,6 +98,17 @@ target_compile_features(pkDist_low_pass_tests PRIVATE cxx_std_17)
 target_link_libraries(pkDist_low_pass_tests PRIVATE pkDist juce::juce_audio_utils juce::juce_dsp)
 add_test(NAME pkDist_low_pass_tests COMMAND pkDist_low_pass_tests)
 
+# Standalone offline preset-design utility. It restores each exported preset
+# through the processor's reader, then renders the shared signal bank via the
+# production curve preparation and DSP kernel.
+add_executable(pkDist_preset_sound_design_harness
+    PresetTestHarness/PresetSoundDesignHarness.cpp)
+target_compile_features(pkDist_preset_sound_design_harness PRIVATE cxx_std_17)
+target_compile_definitions(pkDist_preset_sound_design_harness PRIVATE
+    PKDIST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(pkDist_preset_sound_design_harness
+    PRIVATE pkDist juce::juce_audio_utils juce::juce_dsp)
+
 add_custom_command(TARGET pkDist_VST3 POST_BUILD
     COMMAND /usr/bin/codesign --force --sign -
             "$<TARGET_BUNDLE_DIR:pkDist_VST3>"
