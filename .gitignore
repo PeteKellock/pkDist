@@ -1,5 +1,5 @@
 .DS_Store
 /build/
 *.vst3
-z_*/
-zz_*/
+[zZ]_*/
+[zZ][zZ]_*/
