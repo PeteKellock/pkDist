@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0" encoding="UTF-8"?>
+
+<pkdistPreset formatVersion="1">
+  <parameters>
+    <PARAM id="Dry/Wet" value="1"/>
+    <PARAM id="Linear - Position" value="0.22200001776218414"/>
+    <PARAM id="Linear - Deviation" value="0.21800005435943604"/>
+    <PARAM id="Linear - # of Segments" value="6"/>
+    <PARAM id="Linear - Max Deviation" value="0.21500000357627869"/>
+    <PARAM id="Linear - Active" value="1"/>
+    <PARAM id="E/L - Single Curve" value="-7.4499998092651367"/>
+    <PARAM id="E/L - Split Curve" value="-5.1499996185302734"/>
+    <PARAM id="E/L - Upper Half Reversal" value="0.08999999612569809"/>
+    <PARAM id="E/L - Lower Half Reversal" value="0.85999995470046997"/>
+    <PARAM id="E/L - Exp/Log" value="0.44999998807907104"/>
+    <PARAM id="E/L - Active" value="1"/>
+    <PARAM id="Polynomial - 1st Order" value="-0.75999999046325684"/>
+    <PARAM id="Polynomial - 2nd Order" value="-0.62000000476837158"/>
+    <PARAM id="Polynomial - 3rd Order" value="0.87999993562698364"/>
+    <PARAM id="Polynomial - 4th Order" value="-0.72000002861022949"/>
+    <PARAM id="Polynomial - 5th Order" value="-0.27000001072883606"/>
+    <PARAM id="Polynomial - Active" value="1"/>
+    <PARAM id="Sinusoid - Depth" value="0.14000000059604645"/>
+    <PARAM id="Sinusoid - # of Cycles" value="96.275238037109375"/>
+    <PARAM id="Sinusoid - Phase" value="111"/>
+    <PARAM id="Sinusoid - Depth Scaling" value="0.84999996423721313"/>
+    <PARAM id="Sinusoid - Freq Scaling" value="-0.37000000476837158"/>
+    <PARAM id="Sinusoid - Active" value="1"/>
+    <PARAM id="Clipping - Clip Amount" value="0.93000000715255737"/>
+    <PARAM id="Clipping - Clip Threshold" value="0.2800000011920929"/>
+    <PARAM id="Clipping - Active" value="1"/>
+    <PARAM id="Filter - Cutoff" value="21.317401885986328"/>
+    <PARAM id="Filter - Slope" value="6"/>
+    <PARAM id="Filter - Active" value="0"/>
+    <PARAM id="Oversampling 4x" value="1"/>
+    <PARAM id="Normalize Final TC" value="1"/>
+    <PARAM id="Normalize Multiple TC Stages" value="1"/>
+    <PARAM id="RMS Level Compensation" value="0"/>
+    <PARAM id="Remove DC" value="1"/>
+    <PARAM id="Stage Order" value="422"/>
+    <PARAM id="LI - Compansion Ratio" value="0.71273702383041382"/>
+    <PARAM id="LI - Attack" value="1"/>
+    <PARAM id="LI - Release" value="1"/>
+    <PARAM id="Plugin On" value="1"/>
+  </parameters>
+  <linearDeviations mode="random">
+    <deviation index="0" value="0.31252634525299072"/>
+    <deviation index="1" value="0.13101422786712646"/>
+    <deviation index="2" value="-0.88784635066986084"/>
+    <deviation index="3" value="-0.65597087144851685"/>
+    <deviation index="4" value="0.82983851432800293"/>
+    <deviation index="5" value="-0.78895711898803711"/>
+    <deviation index="6" value="-0.66541463136672974"/>
+  </linearDeviations>
+</pkdistPreset>
+

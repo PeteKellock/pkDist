@@ -527,7 +527,6 @@ final class ManualRenderer {
             if s.hasPrefix("### ") { heading(String(s.dropFirst(4)), level: 3); continue }
             if s.hasPrefix("## ") {
                 let title = String(s.dropFirst(3))
-                if title == "4.7 Source-reading route" && y > 90 { newPage() }
                 heading(title, level: 2)
                 continue
             }

@@ -361,6 +361,8 @@ Keep all settings fixed except Freq Scaling. At `0`, the two cycles divide evenl
 
 The curve difference follows the ordered stage loop and the polynomial/clipping equations. Listening descriptions remain for you to verify in Max. [PkDistDspKernel.cpp, lines 128–150] [TransferCurve.h, lines 455–462] [TransferCurve.h, lines 500–508]
 
+{{PAGE_BREAK}}
+
 ## Tutorial 4: Level Independence and RMS compensation
 
 **Signal:** 1 kHz sine at two calibrated peak levels: `0.05` (−26.0 dBFS peak) and `0.50` (−6.0 dBFS peak). The Clip Threshold mapping is `1 − 0.95 × control`, so setting it to `0.60` gives a hard limit of `±0.43`, between the two peaks. [TransferCurve.h, lines 500–508]
@@ -556,7 +558,7 @@ The editor’s 15 Hz timer obtains a prepared curve snapshot and samples `evalua
 
 The same timer packages a request containing the prepared curve, amount, DC mix, oversampling state, LI settings, sample rate, and a new generation. The graph worker prepares a private kernel, warms it for twenty times the slowest relevant state time constant, then runs a full-scale sine with exactly two cycles and captures the post-warmup window. The editor accepts only a result whose generation still matches the latest request. [PluginEditor.cpp, lines 505–522] [SineResponseWorker.cpp, lines 111–158] [SineResponseWorker.cpp, lines 160–201] [SineResponseWorker.cpp, lines 93–103]
 
-The two graphs can differ because their inputs and included stages differ. Transfer Curve scans amplitude directly through the static prepared chain. Sine Response renders a particular time-varying sine through the full kernel, including Level Independence, output gain, DC mix, oversampling, and Dry/Wet; it also exercises the Low Pass Filter’s state history. The Sine Response input is generated internally and does not depend on whether the host audio track is silent. [PluginEditor.cpp, lines 494–513] [SineResponseWorker.cpp, lines 116–176]
+The graphs differ because Transfer Curve scans input amplitude through the prepared static chain, while Sine Response renders an internally generated full-scale two-cycle sine through the kernel, including Level Independence, output gain, DC mix, oversampling, Dry/Wet, and Low Pass Filter history. It is independent of whether the host track is silent. [PluginEditor.cpp, lines 494–513] [SineResponseWorker.cpp, lines 116–176]
 
 ## 4.7 Source-reading route
 
